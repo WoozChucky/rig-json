@@ -1,4 +1,6 @@
-# Builds Rig and runs json's tests with it, on Linux and Windows.
+# Builds Rig and runs json's tests with it, on Linux only, to keep the
+# Actions minutes down: Windows is tested locally, with tests/run.ps1,
+# before each push.
 #
 # Until Rig 0.6.0 is released, Rig is built from its repository at the
 # commit RIG_COMMIT names: the first with module scopes and a project's own
@@ -6,7 +8,7 @@
 # cached by that commit, so a run after the first only fetches it; the
 # LLVM it is built with is cached too, by its fetching script, as Rig's own
 # CI caches it. To move to a release, replace the steps up to "Tests" with
-# a download of the release's archive (README.md, Testing).
+# a download of the release's archive (README.md, Continuous integration).
 
 name: ci
 
@@ -60,51 +62,3 @@ jobs:
         env:
           RIG: .rig-src/bin/rig
         run: tests/run.sh
-
-  windows:
-    runs-on: windows-latest
-    timeout-minutes: 90
-    steps:
-      - uses: actions/checkout@v7
-
-      - name: Check Rig out
-        uses: actions/checkout@v7
-        with:
-          repository: WoozChucky/rig
-          ref: ${{ env.RIG_COMMIT }}
-          path: .rig-src
-          persist-credentials: false
-
-      - name: Cache Rig
-        id: rig
-        uses: actions/cache@v6
-        with:
-          path: .rig-src/bin
-          key: rig-windows-${{ env.RIG_COMMIT }}-release
-
-      - name: Cache LLVM
-        if: steps.rig.outputs.cache-hit != 'true'
-        id: llvm
-        uses: actions/cache@v6
-        with:
-          path: .rig-src/deps/llvm-windows
-          key: llvm-23.1.5-windows-${{ hashFiles('.rig-src/scripts/get_llvm.bat') }}
-
-      # Windows' own tar.exe first on the PATH: get_llvm.bat's tar.exe must
-      # be it, not Git's GNU tar, which can't read its paths.
-      - name: Get LLVM
-        if: steps.rig.outputs.cache-hit != 'true' && steps.llvm.outputs.cache-hit != 'true'
-        shell: cmd
-        run: |
-          set "PATH=%SystemRoot%\System32;%PATH%"
-          call .rig-src\scripts\get_llvm.bat
-
-      # build.bat finds Visual Studio, which the image has, through vswhere.
-      - name: Build Rig
-        if: steps.rig.outputs.cache-hit != 'true'
-        shell: cmd
-        run: call .rig-src\build.bat release
-
-      - name: Tests
-        shell: pwsh
-        run: tests/run.ps1 -Rig .rig-src/bin/rig.exe

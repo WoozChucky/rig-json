@@ -137,7 +137,7 @@ They are built into `build/tests/`, from the repository's root.
 
 ## Continuous integration
 
-`.github/workflows/ci.yml` runs the tests on Linux and Windows. Until Rig 0.6.0 is released, it builds Rig from its repository at the commit `RIG_COMMIT` names (with Rig's own `scripts/get_llvm` and `build.sh` / `build.bat release`), caching LLVM and the built compiler. Once a release is out, the steps from "Check Rig out" to "Build Rig" can be replaced by a download of the release's archive (`rig-linux-x64.tar.gz`, `rig-windows-x64.zip`) and its unpacking, with `RIG` (or `-Rig`) naming the `rig` it holds.
+`.github/workflows/ci.yml` runs the tests on Linux only, to keep the Actions minutes down; Windows is tested locally, with `tests/run.ps1`, before each push. Until Rig 0.6.0 is released, CI builds Rig from its repository at the commit `RIG_COMMIT` names (with Rig's own `scripts/get_llvm.sh` and `build.sh release`), caching LLVM and the built compiler. Once a release is out, the steps from "Check Rig out" to "Build Rig" can be replaced by a download of the release's archive, `rig-linux-x64.tar.gz`, and its unpacking, with `RIG` naming the `rig` it holds.
 
 ## Licence
 
