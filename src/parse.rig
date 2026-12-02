@@ -550,8 +550,8 @@ parse_number :: (p: *Json_Parser, out: *Json_Value) -> bool {
     }
 
     number := slice(text, start, p.position - start);
-    value := read_float(number);
-    if value - value != 0 {
+    value, whole := read_float(number);
+    if value - value != 0 || !whole {
         b: String_Builder;
         builder_init(*b);
         append_byte(*b, APOSTROPHE);
@@ -561,7 +561,13 @@ parse_number :: (p: *Json_Parser, out: *Json_Value) -> bool {
         } else {
             append_string(*b, number);
         }
-        append_string(*b, "' is too large for a float64");
+        if whole {
+            append_string(*b, "' is too large for a float64");
+        } else {
+            // Not seen with any C library: strtod reads every text of
+            // the grammar, given the locale's decimal point.
+            append_string(*b, "' can't be read by C's strtod");
+        }
         fail_with(p, start, builder_to_string(*b));
         builder_free(*b);
         return false;
@@ -570,22 +576,47 @@ parse_number :: (p: *Json_Parser, out: *Json_Value) -> bool {
     return true;
 }
 
-// `number`, text strtod reads whole, as a float64: copied with a zero
-// after it, on the stack when it is short and from context.allocator when
-// it isn't.
-read_float :: (number: string) -> float64 {
+// `number`, text of RFC 8259's grammar, as a float64, read by C's strtod,
+// and whether strtod read all of it. strtod reads the C locale's decimal
+// point, which a program may have set to ',' (setlocale), so the copy it
+// is given has that in place of the '.'. The copy, ended by a zero, is on
+// the stack when it is short and from context.allocator when it isn't.
+read_float :: (number: string) -> float64, bool {
+    point := decimal_point();
+    size := number.count + point.count + 1;
     buffer: [64]u8;
-    if number.count < buffer.count {
-        copy_memory(buffer.data, number.data, number.count);
-        buffer[number.count] = 0;
-        return c_strtod(buffer.data, null);
+    data := buffer.data;
+    if size > buffer.count { data = cast(*u8) alloc(size); }
+    count := 0;
+    for number {
+        if it == DOT {
+            for point { data[count] = it; count += 1; }
+        } else {
+            data[count] = it;
+            count += 1;
+        }
     }
-    copy := cast(*u8) alloc(number.count + 1);
-    copy_memory(copy, number.data, number.count);
-    copy[number.count] = 0;
-    value := c_strtod(copy, null);
-    free(copy);
-    return value;
+    data[count] = 0;
+    end: *u8;
+    value := c_strtod(data, *end);
+    whole := cast(int) end - cast(int) data == count;
+    if data != buffer.data { free(data); }
+    return value, whole;
+}
+
+// The C locale's decimal point, as localeconv gives it: "." unless the
+// program set another locale's numbers.
+decimal_point :: () -> string {
+    point: string;
+    point.data = c_localeconv().*;
+    if point.data == null { return "."; }
+    while point.data[point.count] != 0 { point.count += 1; }
+    if point.count == 0 { return "."; }
+    return point;
 }
 
 c_strtod :: (s: *u8, end: **u8) -> float64 #foreign libc "strtod";
+
+// localeconv's struct lconv starts with its decimal_point, a C string,
+// which is all json reads of it.
+c_localeconv :: () -> **u8 #foreign libc "localeconv";

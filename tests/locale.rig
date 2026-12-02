@@ -1,0 +1,56 @@
+// Numbers whatever the C locale: a program may set one whose decimal point
+// is ',' (setlocale), which C's strtod and snprintf then read and write.
+// json reads and writes JSON's '.' all the same. The test needs such a
+// locale on the system: Windows has de-DE; on Linux it is de_DE.UTF-8,
+// which CI generates (locale-gen). Without one, it says so and checks the
+// C locale's numbers alone.
+#load "support/check.rig";
+
+main :: () {
+    run_tests("locale", tests);
+}
+
+#if OS == .WINDOWS {
+    LC_NUMERIC :: 4;
+    COMMA_LOCALES :: string.["de-DE", "fr-FR"];
+} else {
+    LC_NUMERIC :: 1;
+    COMMA_LOCALES :: string.["de_DE.UTF-8", "de_DE.utf8", "fr_FR.UTF-8", "fr_FR.utf8"];
+}
+
+setlocale :: (category: s32, name: *u8) -> *u8 #foreign libc;
+
+tests :: () {
+    numbers();
+    set := false;
+    for COMMA_LOCALES {
+        if setlocale(LC_NUMERIC, it.data) != null {
+            set = true;
+            break;
+        }
+    }
+    if !set {
+        print("locale: no locale with a ',' decimal point here; the C locale's numbers alone\n");
+        return;
+    }
+    // snprintf writes ',' now, as the locale has it.
+    buffer: [32]u8;
+    c_snprintf_check(buffer.data, 32, "%g", 1.5);
+    check(buffer[1] == 44, "the locale's decimal point is ','");
+    numbers();
+    setlocale(LC_NUMERIC, "C");
+}
+
+c_snprintf_check :: (buffer: *u8, size: u64, format: *u8, ..) -> s32 #foreign libc "snprintf";
+
+numbers :: () {
+    check_round_trip("[1.5,2.25,-0.125,1e-7,3.141592653589793,1.7976931348623157e308]",
+        "[1.5,2.25,-0.125,1e-7,3.141592653589793,1.7976931348623157e308]");
+    check_round_trip("[1.0,2.50,1E2,0.5e1]", "[1,2.5,100,5]");
+    check(parse_number_text("1.5") == 1.5, "1.5 reads as 1.5");
+    check(parse_number_text("0.1") == 0.1, "0.1 reads as 0.1");
+    check_number(0.1, "0.1");
+    check_number(-2.5e-7, "-2.5e-7");
+    check_number(123.456, "123.456");
+    check_error("1,5", "expected the end of the text after the value, found ','", 1, 2);
+}

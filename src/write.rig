@@ -183,18 +183,25 @@ write_number :: (b: *String_Builder, value: float64) {
     }
 
     // The fewest significant digits, 1 to 17, whose correctly rounded text
-    // strtod reads back as `value`: 17 always do.
-    buffer: [40]u8;
+    // strtod reads back as `value`: 17 always do. Both write and read the C
+    // locale's decimal point, which may not be '.'.
+    buffer: [64]u8;
     for precision: 1..17 {
         c_snprintf(buffer.data, cast(u64) buffer.count, "%.*g", cast(s32) precision, value);
         if c_strtod(buffer.data, null) == value { break; }
     }
 
-    // As %g writes it, but for its exponent, written as 1e21 and 1e-7
-    // rather than 1e+21 and 1e-07.
+    // As %g writes it, but for its decimal point, always '.', and its
+    // exponent, written as 1e21 and 1e-7 rather than 1e+21 and 1e-07.
+    point := decimal_point();
     i := 0;
     while buffer[i] != 0 {
         c := buffer[i];
+        if !is_digit(c) && c != MINUS && c != LOWER_E {
+            append_byte(b, DOT);
+            i += point.count;
+            continue;
+        }
         append_byte(b, c);
         i += 1;
         if c == LOWER_E {
