@@ -22,7 +22,7 @@ env:
 
 jobs:
   linux:
-    runs-on: ubuntu-26.04
+    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-26.04' }}
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7
