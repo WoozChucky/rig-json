@@ -1,0 +1,198 @@
+// json_parse's errors: each message, at its line and column, counted from
+// 1 in bytes. The text is Rig's string literal, so a JSON backslash is
+// written \\ and a JSON quote \".
+#load "support/check.rig";
+
+main :: () {
+    run_tests("errors", tests);
+}
+
+tests :: () {
+    values();
+    arrays_and_objects();
+    strings();
+    numbers();
+    positions();
+    nesting();
+    no_partial_value();
+}
+
+values :: () {
+    check_error("", "expected a value, found the end of the text", 1, 1);
+    check_error("   ", "expected a value, found the end of the text", 1, 4);
+    check_error("nul", "expected a value, found 'nul'", 1, 1);
+    check_error("nulls", "expected a value, found 'nulls'", 1, 1);
+    check_error("True", "expected a value, found 'True'", 1, 1);
+    check_error("NaN", "expected a value, found 'NaN'", 1, 1);
+    check_error("Infinity", "expected a value, found 'Infinity'", 1, 1);
+    check_error("undefined", "expected a value, found 'undefined'", 1, 1);
+    check_error("'a'", "expected a value, found '''", 1, 1);
+    check_error("#", "expected a value, found '#'", 1, 1);
+    check_error(raw("\\x01"), "expected a value, found byte 0x01", 1, 1);
+    check_error(raw("\\xff"), "expected a value, found byte 0xff", 1, 1);
+    check_error(raw("\\xc3\\xa9"), raw("expected a value, found '\\xc3\\xa9'"), 1, 1);
+    check_error(raw("\\x0c1"), "expected a value, found byte 0x0c", 1, 1);
+    check_error("1 2", "expected the end of the text after the value, found '2'", 1, 3);
+    check_error("[] []", "expected the end of the text after the value, found '['", 1, 4);
+    check_error("truex", "expected a value, found 'truex'", 1, 1);
+    check_error("0x10", "expected the end of the text after the value, found 'x10'", 1, 2);
+    check_error("{} x", "expected the end of the text after the value, found 'x'", 1, 4);
+    check_error("1\0", "expected the end of the text after the value, found byte 0x00", 1, 2);
+}
+
+arrays_and_objects :: () {
+    check_error("[", "expected a value, found the end of the text", 1, 2);
+    check_error("[1", "expected ',' or ']' after an array's element, found the end of the text", 1, 3);
+    check_error("[1,", "expected a value, found the end of the text", 1, 4);
+    check_error("[1,]", "expected a value, found ']'", 1, 4);
+    check_error("[,1]", "expected a value, found ','", 1, 2);
+    check_error("[1 2]", "expected ',' or ']' after an array's element, found '2'", 1, 4);
+    check_error("[1}", "expected ',' or ']' after an array's element, found '}'", 1, 3);
+    check_error("[1,,2]", "expected a value, found ','", 1, 4);
+    check_error("]", "expected a value, found ']'", 1, 1);
+    check_error("{", "expected a member's name in double quotes, found the end of the text", 1, 2);
+    check_error("{a:1}", "expected a member's name in double quotes, found 'a'", 1, 2);
+    check_error("{'a':1}", "expected a member's name in double quotes, found '''", 1, 2);
+    check_error("{1:1}", "expected a member's name in double quotes, found '1'", 1, 2);
+    check_error("{\"a\":1,}", "expected a member's name in double quotes, found '}'", 1, 8);
+    check_error("{\"a\" 1}", "expected ':' after the member's name, found '1'", 1, 6);
+    check_error("{\"a\"", "expected ':' after the member's name, found the end of the text", 1, 5);
+    check_error("{\"a\"=1}", "expected ':' after the member's name, found '='", 1, 5);
+    check_error("{\"a\":}", "expected a value, found '}'", 1, 6);
+    check_error("{\"a\":1", "expected ',' or '}' after an object's member, found the end of the text", 1, 7);
+    check_error("{\"a\":1 \"b\":2}", "expected ',' or '}' after an object's member, found '\"'", 1, 8);
+    check_error("{\"a\":1]", "expected ',' or '}' after an object's member, found ']'", 1, 7);
+    check_error("{\"a\":1;\"b\":2}", "expected ',' or '}' after an object's member, found ';'", 1, 7);
+    check_error("[{\"a\":[1,{\"b\":tru}]}]", "expected a value, found 'tru'", 1, 15);
+}
+
+strings :: () {
+    check_error("\"abc", "unterminated string", 1, 1);
+    check_error("[\"abc", "unterminated string", 1, 2);
+    check_error("\"abc\\", "unterminated string", 1, 1);
+    check_error("\"ab\\\"", "unterminated string", 1, 1);
+    check_error("\"a\nb\"", "byte 0x0a can't be in a string as it is; write it as \\n", 1, 3);
+    check_error("\"a\tb\"", "byte 0x09 can't be in a string as it is; write it as \\t", 1, 3);
+    check_error("\"a\rb\"", "byte 0x0d can't be in a string as it is; write it as \\r", 1, 3);
+    check_error(raw("\"\\x08\""), "byte 0x08 can't be in a string as it is; write it as \\b", 1, 2);
+    check_error(raw("\"\\x0c\""), "byte 0x0c can't be in a string as it is; write it as \\f", 1, 2);
+    check_error("\"\0\"", "byte 0x00 can't be in a string as it is; write it as \\u0000", 1, 2);
+    check_error(raw("\"\\x1f\""), "byte 0x1f can't be in a string as it is; write it as \\u001f", 1, 2);
+    check_error("\"\\q\"", "unknown escape sequence '\\q'", 1, 2);
+    check_error("\"\\x41\"", "unknown escape sequence '\\x'", 1, 2);
+    check_error("\"\\U0041\"", "unknown escape sequence '\\U'", 1, 2);
+    check_error("\"\\'\"", "unknown escape sequence '\\''", 1, 2);
+    check_error("\"\\0\"", "unknown escape sequence '\\0'", 1, 2);
+    check_error(raw("\"\\\\x01\""), "unknown escape sequence '\\' then byte 0x01", 1, 2);
+    check_error(raw("\"\\\\xc3\\xa9\""), "unknown escape sequence '\\' then byte 0xc3", 1, 2);
+    check_error("\"\\u12\"", "'\\u' needs four hex digits, as in \\u00e9", 1, 2);
+    check_error("\"\\u12", "'\\u' needs four hex digits, as in \\u00e9", 1, 2);
+    check_error("\"\\uGHIJ\"", "'\\u' needs four hex digits, as in \\u00e9", 1, 2);
+    check_error("\"\\u 123\"", "'\\u' needs four hex digits, as in \\u00e9", 1, 2);
+    check_error("\"ab\\ud800\"", "lone surrogate '\\ud800'; a high surrogate must be followed by a low one, as in \\ud83d\\ude00", 1, 4);
+    check_error("\"\\uDBFFx\"", "lone surrogate '\\uDBFF'; a high surrogate must be followed by a low one, as in \\ud83d\\ude00", 1, 2);
+    check_error("\"\\ud800\\u0041\"", "lone surrogate '\\ud800'; a high surrogate must be followed by a low one, as in \\ud83d\\ude00", 1, 2);
+    check_error("\"\\ud800\\ud800\"", "lone surrogate '\\ud800'; a high surrogate must be followed by a low one, as in \\ud83d\\ude00", 1, 2);
+    check_error("\"\\ud800\\n\"", "lone surrogate '\\ud800'; a high surrogate must be followed by a low one, as in \\ud83d\\ude00", 1, 2);
+    check_error("\"\\ud800\\u12\"", "'\\u' needs four hex digits, as in \\u00e9", 1, 8);
+    check_error("\"\\udc00\"", "lone surrogate '\\udc00'; a low surrogate must follow a high one, as in \\ud83d\\ude00", 1, 2);
+    check_error("\"\\uDFFF\\ud800\"", "lone surrogate '\\uDFFF'; a low surrogate must follow a high one, as in \\ud83d\\ude00", 1, 2);
+
+    // Invalid UTF-8, at the byte where the sequence that isn't well-formed
+    // starts.
+    check_error(raw("\"\\xff\""), "invalid UTF-8 at byte 0xff", 1, 2);
+    check_error(raw("\"ab\\x80\""), "invalid UTF-8 at byte 0x80", 1, 4);
+    check_error(raw("\"\\xc3\""), "invalid UTF-8 at byte 0xc3", 1, 2);
+    check_error(raw("\"\\xc3"), "invalid UTF-8 at byte 0xc3", 1, 2);
+    check_error(raw("\"\\xc0\\xaf\""), "invalid UTF-8 at byte 0xc0", 1, 2);
+    check_error(raw("\"\\xe0\\x80\\xaf\""), "invalid UTF-8 at byte 0xe0", 1, 2);
+    check_error(raw("\"\\xed\\xa0\\x80\""), "invalid UTF-8 at byte 0xed", 1, 2);
+    check_error(raw("\"\\xf4\\x90\\x80\\x80\""), "invalid UTF-8 at byte 0xf4", 1, 2);
+    check_error(raw("\"\\xf8\\x88\\x80\\x80\\x80\""), "invalid UTF-8 at byte 0xf8", 1, 2);
+    check_error(raw("\"\\xe2\\x82\""), "invalid UTF-8 at byte 0xe2", 1, 2);
+    check_error(raw("{\"\\xfe\":1}"), "invalid UTF-8 at byte 0xfe", 1, 3);
+}
+
+numbers :: () {
+    check_error("+1", "a number can't start with '+'", 1, 1);
+    check_error("[.5]", "a number needs a digit before its '.', as in 0.5", 1, 2);
+    check_error(".", "expected a value, found '.'", 1, 1);
+    check_error("-", "expected a digit after '-', found the end of the text", 1, 2);
+    check_error("-a", "expected a digit after '-', found 'a'", 1, 2);
+    check_error("-Infinity", "expected a digit after '-', found 'Infinity'", 1, 2);
+    check_error("--1", "expected a digit after '-', found '-'", 1, 2);
+    check_error("- 1", "expected a digit after '-', found ' '", 1, 2);
+    check_error("-.5", "expected a digit after '-', found '.'", 1, 2);
+    check_error("01", "a number can't have a leading zero, as in 012", 1, 1);
+    check_error("[-012]", "a number can't have a leading zero, as in 012", 1, 3);
+    check_error("00", "a number can't have a leading zero, as in 012", 1, 1);
+    check_error("1.", "expected a digit after a number's '.', found the end of the text", 1, 3);
+    check_error("1.e5", "expected a digit after a number's '.', found 'e5'", 1, 3);
+    check_error("[1.]", "expected a digit after a number's '.', found ']'", 1, 4);
+    check_error("1e", "expected a digit in a number's exponent, found the end of the text", 1, 3);
+    check_error("1e+", "expected a digit in a number's exponent, found the end of the text", 1, 4);
+    check_error("1E-x", "expected a digit in a number's exponent, found 'x'", 1, 4);
+    check_error("1.5e", "expected a digit in a number's exponent, found the end of the text", 1, 5);
+    check_error("1e400", "'1e400' is too large for a float64", 1, 1);
+    check_error("[0, -1e309]", "'-1e309' is too large for a float64", 1, 5);
+    zeros := repeat("0", 400);
+    big := join(string.["1", zeros], "");
+    check_error(big, "'10000000000000000000...' is too large for a float64", 1, 1);
+    free(big.data);
+    free(zeros.data);
+    check_error("1.0.0", "expected the end of the text after the value, found '.'", 1, 4);
+    check_error("1,", "expected the end of the text after the value, found ','", 1, 2);
+}
+
+positions :: () {
+    // A line ends at a line feed; a carriage return is a byte of the line,
+    // so CRLF is one line break. A tab is one column, and so is each byte
+    // of a UTF-8 character.
+    check_error("[\n1,\n2,\n]", "expected a value, found ']'", 4, 1);
+    check_error("[\r\n1,\r\n  x]", "expected a value, found 'x'", 3, 3);
+    check_error("{\n\t\"a\": 1,\n\t\"b\" 2\n}", "expected ':' after the member's name, found '2'", 3, 6);
+    check_error(raw("[\"\\xc3\\xa9\", x]"), "expected a value, found 'x'", 1, 8);
+    check_error("\n\n\n", "expected a value, found the end of the text", 4, 1);
+    check_error("[1,\n\"abc\n\"]", "byte 0x0a can't be in a string as it is; write it as \\n", 2, 5);
+    check_error("\r", "expected a value, found the end of the text", 1, 2);
+
+    // After a byte-order mark, line 1's columns are counted after it.
+    check_error(raw("\\xef\\xbb\\xbf[1,]"), "expected a value, found ']'", 1, 4);
+    check_error(raw("\\xef\\xbb\\xbf"), "expected a value, found the end of the text", 1, 1);
+    check_error(raw("\\xef\\xbb\\xbf\\xef\\xbb\\xbf1"), raw("expected a value, found '\\xef\\xbb\\xbf'"), 1, 1);
+}
+
+nesting :: () {
+    // JSON_MAX_DEPTH + 1 arrays, objects, or both: the error is at the
+    // bracket that opens one too many.
+    b: String_Builder;
+    builder_init(*b);
+    for 1..JSON_MAX_DEPTH + 1 { append_string(*b, "["); }
+    text := builder_to_string(*b);
+    check_error(text, "arrays and objects nest more than 512 deep here", 1, 513);
+    free(text.data);
+
+    builder_reset(*b);
+    for 1..JSON_MAX_DEPTH { append_string(*b, "{\"a\":"); }
+    append_string(*b, "[1]");
+    text = builder_to_string(*b);
+    check_error(text, "arrays and objects nest more than 512 deep here", 1, 5 * 512 + 1);
+    free(text.data);
+
+    builder_reset(*b);
+    for 1..100000 { append_string(*b, "["); }
+    text = builder_to_string(*b);
+    check_error(text, "arrays and objects nest more than 512 deep here", 1, 513);
+    free(text.data);
+    builder_free(*b);
+}
+
+no_partial_value :: () {
+    // A text that fails part of the way gives none, having freed what it
+    // made: the memory debugger, around every test, says so.
+    check_error("{\"a\":[1,\"two\",{\"b\":[true,null]}],\"c\":\"d\",\"e\":[1,2,", "expected a value, found the end of the text", 1, 51);
+    check_error("[\"a\",\"b\",{\"c\":\"d\",\"e\":\"\\u12\"}]", "'\\u' needs four hex digits, as in \\u00e9", 1, 24);
+    check_error("{\"a\":1,\"a\":2,\"a\":", "expected a value, found the end of the text", 1, 18);
+    check_error("{\"key\"", "expected ':' after the member's name, found the end of the text", 1, 7);
+    check_error("{\"key\":\"value\",\"key2\"}", "expected ':' after the member's name, found '}'", 1, 22);
+}

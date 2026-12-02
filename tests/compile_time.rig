@@ -1,0 +1,95 @@
+// json in a #run, while compiling (spec 7.8): the parser, the writer and
+// json_free run on Rig's interpreter, strtod and snprintf from the
+// compiler's own C library. A #run's result can't hold a resizable array,
+// so each gives back what the program needs of the tree: a count, a
+// number, a text, an error's place.
+#load "support/check.rig";
+
+main :: () {
+    run_tests("compile_time", tests);
+}
+
+CONFIG :: "{\"name\":\"rig-json\",\"sizes\":[1,2.5,1e21,-0.1],\"deep\":[[[[{\"x\":\"\\u00e9\\ud83d\\ude00\"}]]]]}";
+
+MEMBERS :: #run members_in(CONFIG);
+SECOND_SIZE :: #run size_at(CONFIG, 1);
+REWRITTEN :: #run rewritten(CONFIG);
+PRETTY :: #run rewritten_pretty("[1,{\"a\":[]}]");
+ERROR :: #run error_of("[1,\n  2,,]");
+LEAKS :: #run leaks_while_compiling(CONFIG);
+
+members_in :: (text: string) -> int {
+    value, error := json_parse(text);
+    count := json_count(value);
+    json_free(*value);
+    return count;
+}
+
+size_at :: (text: string, index: int) -> float64 {
+    value, error := json_parse(text);
+    result: float64 = -1;
+    size := json_at(json_get(value, "sizes").*, index);
+    if size.* == { case .number; result = it; case; }
+    json_free(*value);
+    return result;
+}
+
+rewritten :: (text: string) -> string {
+    value, error := json_parse(text);
+    written := json_write(value);
+    json_free(*value);
+    return written;
+}
+
+rewritten_pretty :: (text: string) -> string {
+    value, error := json_parse(text);
+    written := json_write(value, true);
+    json_free(*value);
+    return written;
+}
+
+error_of :: (text: string) -> string {
+    value, error := json_parse(text);
+    return sprint("{}:{}: {}", error.line, error.column, error.message);
+}
+
+// The allocations a parse, a write and a free leave behind while
+// compiling: none.
+leaks_while_compiling :: (text: string) -> int {
+    debugger: Memory_Debugger;
+    memory_debugger_init(*debugger);
+    output: String_Builder;
+    builder_init(*output, HEAP_ALLOCATOR);
+    debugger.output = *output;
+    inner := context;
+    inner.allocator = memory_debugger_allocator(*debugger);
+    push_context inner {
+        value, error := json_parse(text);
+        written := json_write(value, true);
+        free(written.data);
+        json_free(*value);
+    }
+    left := 0;
+    for 0..debugger.records.capacity - 1 {
+        used, address, record := table_entry(debugger.records, it);
+        if used && !record.freed { left += 1; }
+    }
+    memory_debugger_free(*debugger);
+    builder_free(*output);
+    return left;
+}
+
+tests :: () {
+    check(MEMBERS == 3, "3 members, counted while compiling");
+    check(SECOND_SIZE == 2.5, "sizes[1], read while compiling");
+    check_text(REWRITTEN, raw("{\"name\":\"rig-json\",\"sizes\":[1,2.5,1e21,-0.1],\"deep\":[[[[{\"x\":\"\\xc3\\xa9\\xf0\\x9f\\x98\\x80\"}]]]]}"), "written while compiling");
+    check_text(PRETTY, "[\n  1,\n  {\n    \"a\": []\n  }\n]", "pretty while compiling");
+    check_text(ERROR, "2:5: expected a value, found ','", "an error while compiling");
+    check(LEAKS == 0, "nothing left while compiling");
+
+    // The same, at run time, gives the same.
+    check(members_in(CONFIG) == MEMBERS, "the same count at run time");
+    written := rewritten(CONFIG);
+    check_text(written, REWRITTEN, "the same text at run time");
+    free(written.data);
+}

@@ -1,0 +1,275 @@
+// json_write, compact and pretty, and the procedures that build a value
+// to write: json_text, json_array, json_object, json_set and json_append.
+#load "support/check.rig";
+
+main :: () {
+    run_tests("write", tests);
+}
+
+tests :: () {
+    scalars();
+    numbers();
+    strings();
+    compact();
+    pretty();
+    building();
+    replacing();
+    not_containers();
+}
+
+scalars :: () {
+    check_write(.none, "null");
+    check_write(.{boolean = true}, "true");
+    check_write(.{boolean = false}, "false");
+    check_write(.{number = 7}, "7");
+    check_write(.{text = "hi"}, "\"hi\"");
+    check_write(json_array(), "[]");
+    check_write(json_object(), "{}");
+    check_write(.none, "null", true);
+    check_write(json_array(), "[]", true);
+    check_write(json_object(), "{}", true);
+}
+
+// Checks that json_write writes `value` as `expected`; the value holds no
+// memory of its own, so nothing is freed but the text.
+check_write :: (value: Json_Value, expected: string, pretty: bool = false, loc: Source_Code_Location = #caller_location) {
+    written := json_write(value, pretty);
+    check_text(written, expected, "json_write", loc);
+    free(written.data);
+}
+
+numbers :: () {
+    zero: float64 = 0;
+
+    // Integers below 2^53 are their digits.
+    check_number(0, "0");
+    check_number(-zero, "-0");
+    check_number(1, "1");
+    check_number(-1, "-1");
+    check_number(42, "42");
+    check_number(1000000, "1000000");
+    check_number(1e15, "1000000000000000");
+    check_number(9007199254740991, "9007199254740991");
+    check_number(-9007199254740991, "-9007199254740991");
+
+    // From 2^53 up, and every other number, the shortest text that reads
+    // back as the same float64, its exponent without '+' or leading zeros.
+    check_number(9007199254740992, "9007199254740992");
+    check_number(1e16, "1e16");
+    check_number(1e21, "1e21");
+    check_number(1e100, "1e100");
+    check_number(-1e300, "-1e300");
+    check_number(1152921504606846976, "1.152921504606847e18");
+    check_number(1.5, "1.5");
+    check_number(-2.25, "-2.25");
+    check_number(0.1, "0.1");
+    check_number(0.1 + 0.2, "0.30000000000000004");
+    check_number(1.0 / 3.0, "0.3333333333333333");
+    check_number(2.0 / 3.0, "0.6666666666666666");
+    check_number(123.456, "123.456");
+    check_number(100.5, "100.5");
+    check_number(0.0001, "0.0001");
+    check_number(0.00001, "1e-5");
+    check_number(2.5e-7, "2.5e-7");
+    check_number(-1.5e-10, "-1.5e-10");
+    check_number(5e-324, "5e-324");
+    check_number(2.2250738585072014e-308, "2.2250738585072014e-308");
+    check_number(FLOAT64_LARGEST, "1.7976931348623157e308");
+    check_number(3.141592653589793, "3.141592653589793");
+    check_number(2.718281828459045, "2.718281828459045");
+    check_number(1e23, "1e23");
+    check_number(9007199254740994, "9007199254740994");
+
+    // JSON has no text for NaN or the infinities.
+    check_write(.{number = zero / zero}, "null");
+    check_write(.{number = 1 / zero}, "null");
+    check_write(.{number = -1 / zero}, "null");
+
+    // Every float64 a text reads as reads back from what is written.
+    texts := string.["0.1", "1e-7", "123456789.123456789", "4.9e-324", "1.7976931348623157e308",
+        "0.000001", "1e22", "8.98846567431158e307", "-0.0", "2.2250738585072011e-308", "1.00000000000000011"];
+    for texts {
+        n := parse_number_text(it);
+        written := json_write(.{number = n});
+        check(parse_number_text(written) == n, it);
+        free(written.data);
+    }
+}
+
+strings :: () {
+    check_write(.{text = ""}, "\"\"");
+    check_write(.{text = "a\"b\\c/d"}, "\"a\\\"b\\\\c/d\"");
+    check_write(.{text = raw("\\x08\\x0c\n\r\t")}, "\"\\b\\f\\n\\r\\t\"");
+    check_write(.{text = raw("\0\\x01\\x1f\\x7f")}, raw("\"\\u0000\\u0001\\u001f\\x7f\""));
+    check_write(.{text = raw("caf\\xc3\\xa9 \\xf0\\x9f\\x98\\x80")}, raw("\"caf\\xc3\\xa9 \\xf0\\x9f\\x98\\x80\""));
+
+    // Bytes that aren't well-formed UTF-8 are each written as the escape
+    // of U+FFFD, so the text is valid JSON.
+    check_write(.{text = raw("a\\xffb")}, "\"a\\ufffdb\"");
+    check_write(.{text = raw("\\xc3")}, "\"\\ufffd\"");
+    check_write(.{text = raw("\\xed\\xa0\\x80")}, "\"\\ufffd\\ufffd\\ufffd\"");
+    check_write(.{text = raw("\\xe2\\x82x")}, "\"\\ufffd\\ufffdx\"");
+
+    // Written and read back, any text is the same bytes, but those
+    // replaced.
+    value, error := json_parse("\"\\u0000\\u001f \\\" \\\\ \\/ \\ud83d\\ude00 \\u00e9\"");
+    written := json_write(value);
+    check_text(written, raw("\"\\u0000\\u001f \\\" \\\\ / \\xf0\\x9f\\x98\\x80 \\xc3\\xa9\""), "escapes written back");
+    again, again_error := json_parse(written);
+    if value == {
+        case .text;
+            text := it;
+            if again == { case .text; check_text(it, text, "read back"); case; check(false, "read back as text"); }
+        case;
+            check(false, "a text");
+    }
+    free(written.data);
+    json_free(*value);
+    json_free(*again);
+}
+
+compact :: () {
+    text := "{\"name\":\"rig-json\",\"version\":[0,1,0],\"stable\":false,\"license\":null,\"tags\":[\"json\",\"rig\"],\"ratio\":0.75,\"nested\":{\"empty\":{},\"none\":[],\"deep\":[[[1]]]}}";
+    check_round_trip(text, text);
+    check_round_trip("[ 1 , 2 , { \"a\" : [ ] } ]", "[1,2,{\"a\":[]}]");
+    check_round_trip("[1.0, 1.50, 1e2, -0.0, 1E-2]", "[1,1.5,100,-0,0.01]");
+}
+
+pretty :: () {
+    value, error := json_parse("{\"name\":\"rig\",\"list\":[1,[2,3],{}],\"empty\":[],\"object\":{\"a\":null,\"b\":{\"c\":true}}}");
+    written := json_write(value, true);
+    lines := string.[
+        "{",
+        "  \"name\": \"rig\",",
+        "  \"list\": [",
+        "    1,",
+        "    [",
+        "      2,",
+        "      3",
+        "    ],",
+        "    {}",
+        "  ],",
+        "  \"empty\": [],",
+        "  \"object\": {",
+        "    \"a\": null,",
+        "    \"b\": {",
+        "      \"c\": true",
+        "    }",
+        "  }",
+        "}"];
+    expected := join(lines, "\n");
+    check_text(written, expected, "pretty");
+    free(expected.data);
+
+    // Pretty text reads back as the same tree.
+    again, again_error := json_parse(written);
+    compact_once := json_write(value);
+    compact_again := json_write(again);
+    check_text(compact_again, compact_once, "pretty reads back");
+    free(written.data);
+    free(compact_once.data);
+    free(compact_again.data);
+    json_free(*value);
+    json_free(*again);
+
+    array := json_array();
+    json_append(*array, .{number = 1});
+    check_write(array, "[\n  1\n]", true);
+    json_free(*array);
+}
+
+building :: () {
+    root := json_object();
+    json_set(*root, "name", json_text("rig-json"));
+    json_set(*root, "version", .{number = 0.1});
+    json_set(*root, "ready", .{boolean = true});
+    json_set(*root, "missing", .none);
+    tags := json_set(*root, "tags", json_array());
+    json_append(tags, json_text("json"));
+    json_append(tags, json_text("rig"));
+    nested := json_set(*root, "nested", json_object());
+    json_set(nested, "z", .{number = 1});
+    json_set(nested, "a", .{number = 2});
+    check_write(root, "{\"name\":\"rig-json\",\"version\":0.1,\"ready\":true,\"missing\":null,\"tags\":[\"json\",\"rig\"],\"nested\":{\"z\":1,\"a\":2}}");
+    check(json_count(root) == 6, "6 members");
+
+    // json_text copies: the text given may go.
+    name := copy_text("temporary");
+    json_set(*root, "copied", json_text(name));
+    free(name.data);
+    copied := json_get(root, "copied");
+    if copied.* == { case .text; check_text(it, "temporary", "json_text copies"); case; check(false, "a text"); }
+
+    // A name is copied too.
+    key := copy_text("key");
+    json_set(*root, key, .{number = 3});
+    free(key.data);
+    check(json_get(root, "key") != null, "json_set copies the name");
+
+    // An array of many elements, appended one at a time.
+    many := json_array();
+    for 1..1000 { json_append(*many, .{number = cast(float64) it}); }
+    check(json_count(many) == 1000, "1000 elements");
+    last := json_at(many, 999);
+    if last.* == { case .number; check(it == 1000, "the last element"); case; check(false, "a number"); }
+    json_set(*root, "many", many);
+    check(json_count(json_get(root, "many").*) == 1000, "set into the object");
+
+    // Empty names and texts.
+    json_set(*root, "", json_text(""));
+    empty := json_get(root, "");
+    check(empty != null && empty.* == .text, "the empty name");
+
+    json_free(*root);
+    check(root == .none, "json_free leaves none");
+    json_free(*root);
+    json_free(null);
+}
+
+// A copy of `s` from the context's allocator, to free.
+copy_text :: (s: string) -> string {
+    return join(string.[s], "");
+}
+
+replacing :: () {
+    // Setting a member again replaces its value, freed, in its place.
+    root := json_object();
+    json_set(*root, "a", .{number = 1});
+    json_set(*root, "b", json_text("two"));
+    json_set(*root, "c", .{number = 3});
+    json_set(*root, "b", json_array());
+    json_set(*root, "a", json_text("one"));
+    check_write(root, "{\"a\":\"one\",\"b\":[],\"c\":3}");
+    check(json_count(root) == 3, "still 3 members");
+
+    // A json_get place can be given a new value, the old one freed first.
+    b := json_get(root, "b");
+    json_free(b);
+    b.* = json_text("replaced");
+    check_write(root, "{\"a\":\"one\",\"b\":\"replaced\",\"c\":3}");
+    json_free(*root);
+
+    // Parsed text, changed, keeps its order.
+    value, error := json_parse("{\"z\":1,\"y\":2,\"x\":3}");
+    json_set(*value, "y", .{boolean = false});
+    json_set(*value, "w", .none);
+    check_write(value, "{\"z\":1,\"y\":false,\"x\":3,\"w\":null}");
+    json_free(*value);
+}
+
+not_containers :: () {
+    // json_set on what isn't an object, and json_append on what isn't an
+    // array, take nothing and give null: the value given is the caller's.
+    number: Json_Value = .{number = 1};
+    text := json_text("x");
+    check(json_set(*number, "a", text) == null, "json_set on a number");
+    check(json_append(*number, text) == null, "json_append on a number");
+    array := json_array();
+    check(json_set(*array, "a", text) == null, "json_set on an array");
+    object := json_object();
+    check(json_append(*object, text) == null, "json_append on an object");
+    check(json_set(null, "a", text) == null && json_append(null, text) == null, "null");
+    json_free(*text);
+    json_free(*array);
+    json_free(*object);
+}
