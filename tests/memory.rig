@@ -15,6 +15,44 @@ tests :: () {
     the_context_allocator();
     an_arena();
     error_messages();
+    deep_trees_by_hand();
+}
+
+deep_trees_by_hand :: () {
+    // Far deeper than JSON_MAX_DEPTH, which only json_parse holds to:
+    // json_write and json_free walk with loops, not recursion, so neither
+    // runs out of stack.
+    DEPTH :: 100000;
+    root := json_array();
+    innermost := *root;
+    for 1..DEPTH { innermost = json_append(innermost, json_array()); }
+    json_append(innermost, .{number = 1});
+    written := json_write(root);
+    check(written.count == 2 * (DEPTH + 1) + 1, "100001 arrays written");
+    check(count_of(written, "[") == DEPTH + 1 && count_of(written, "]") == DEPTH + 1 && find_string(written, "[1]") == DEPTH, "written whole");
+    free(written.data);
+    json_free(*root);
+    check(root == .none, "and freed");
+
+    root = json_object();
+    innermost = *root;
+    for 1..DEPTH { innermost = json_set(innermost, "a", json_object()); }
+    json_set(innermost, "a", json_text("end"));
+    written = json_write(root);
+    check(written.count == 6 * DEPTH + 11, "100001 objects written");
+    free(written.data);
+    json_free(*root);
+    check(root == .none, "and freed");
+
+    // Pretty text indents each level, so its size grows as the square of
+    // the depth: 2000 levels.
+    root = json_array();
+    innermost = *root;
+    for 1..2000 { innermost = json_append(innermost, json_array()); }
+    written = json_write(root, true);
+    check(count_of(written, "[") == 2001 && count_of(written, "]") == 2001 && count_of(written, "\n") == 4000, "2001 arrays written pretty");
+    free(written.data);
+    json_free(*root);
 }
 
 every_prefix_fails_cleanly :: () {
