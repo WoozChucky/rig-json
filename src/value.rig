@@ -63,7 +63,8 @@ json_object :: () -> Json_Value {
 // Sets the member `name` of the object `object` points at to `value`: a
 // new member goes last, with a copy of `name`; a member already there keeps
 // its place, and its old value is freed. The object owns `value` from then
-// on. Gives the member's value, valid until the object next changes, or
+// on, so it must be no part of the tree already (that would be freed
+// twice, or here first): take a value out, leaving none, to move it. Gives the member's value, valid until the object next changes, or
 // null, taking nothing, when `object` is null or isn't an object.
 json_set :: (object: *Json_Value, name: string, value: Json_Value) -> *Json_Value {
     if object == null { return null; }
@@ -76,7 +77,8 @@ json_set :: (object: *Json_Value, name: string, value: Json_Value) -> *Json_Valu
 }
 
 // Adds `value` as the last element of the array `array` points at, which
-// owns it from then on. Gives the element, valid until the array next
+// owns it from then on, so it must be no part of the tree already, as for
+// json_set. Gives the element, valid until the array next
 // grows, or null, taking nothing, when `array` is null or isn't an array.
 json_append :: (array: *Json_Value, value: Json_Value) -> *Json_Value {
     if array == null { return null; }
