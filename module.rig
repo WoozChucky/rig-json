@@ -1,0 +1,17 @@
+// json: reading and writing JSON (RFC 8259) for Rig.
+//
+// A program imports it as `#import "json";` and sees the names below the
+// #scope_export parts of these files: the value types, Json_Value,
+// Json_Object, Json_Member and Json_Error, JSON_MAX_DEPTH, and the json_
+// procedures. README.md lists them and says what each does. Everything
+// else is #scope_module, the module's own.
+//
+// Every allocation is taken from context.allocator, at the call that makes
+// it, and given back to it by json_free (a value) or free (a string
+// json_write returns, an error's message): so a tree is freed with the
+// allocator in the context it was made in.
+#import "Basic";
+
+#load "src/value.rig";
+#load "src/parse.rig";
+#load "src/write.rig";

@@ -1,0 +1,11 @@
+# Build outputs: tests/run.sh and tests/run.ps1 write to build/, rig build
+# writes its object files to .build/ in the current directory.
+build/
+.build/
+*.exe
+*.pdb
+*.obj
+*.o
+
+# Where CI checks Rig out and builds it.
+.rig-src/
