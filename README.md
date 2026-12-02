@@ -1,3 +1,144 @@
 # rig-json
 
-A JSON library for [Rig](https://github.com/WoozChucky/rig). Work in progress.
+A JSON library for [Rig](https://github.com/WoozChucky/rig): it reads JSON text (RFC 8259) into a tree of values, and writes a tree back as text, compact or pretty. It is one Rig module, `json`, written in Rig over Basic, which it imports and nothing else.
+
+It needs **Rig 0.6.0**, which brings module scopes and libraries. Until 0.6.0 is released, it needs Rig built from `main`, at commit `cd277c6c` or later.
+
+## Using it
+
+Once Rig can fetch libraries, a program adds it with `rig get https://github.com/WoozChucky/rig-json@TAG` and imports it with `#import "json";`. Until then, copy this repository's `module.rig` and `src/` into a project's `modules/json/`.
+
+```rig
+#import "Basic";
+#import "json";
+
+main :: () {
+    text := "{\"name\": \"rig-json\", \"tags\": [\"json\", \"rig\"], \"stars\": 5}";
+    value, error := json_parse(text);
+    if error.message.count > 0 {
+        print("{}:{}: {}\n", error.line, error.column, error.message);
+        free(error.message.data);
+        return;
+    }
+    defer json_free(*value);
+
+    name := json_get(value, "name");
+    if name != null {
+        if name.* == {
+            case .text; print("name: {}\n", it);
+            case;       print("name isn't a text\n");
+        }
+    }
+    tags := json_get(value, "tags");
+    for 0..json_count(tags.*) - 1 {
+        tag := json_at(tags.*, it);
+        if tag.* == { case .text; print("tag: {}\n", it); case; }
+    }
+
+    json_set(*value, "stars", .{number = 6});
+    json_append(tags, json_text("library"));
+    written := json_write(value, true);
+    print("{}\n", written);
+    free(written.data);
+}
+```
+
+It prints:
+
+```text
+name: rig-json
+tag: json
+tag: rig
+{
+  "name": "rig-json",
+  "tags": [
+    "json",
+    "rig",
+    "library"
+  ],
+  "stars": 6
+}
+```
+
+## The API
+
+These are the module's public names; everything else is `#scope_module`, its own.
+
+### Types
+
+```rig
+Json_Value :: union #tagged {
+    none: void;              // JSON's null (null is Rig's keyword)
+    boolean: bool;
+    number: float64;
+    text: string;
+    array: [..]Json_Value;
+    object: Json_Object;
+}
+Json_Member :: struct { name: string; value: Json_Value; }
+Json_Object :: struct { members: [..]Json_Member; index: Table(string, int); }
+Json_Error  :: struct { message: string; line: int; column: int; }
+JSON_MAX_DEPTH :: 512;
+```
+
+- `Json_Value`: a value. A zeroed one is `none`. A value is read in a switch, `if value == { case .number; ... it ... }`, and tested with `value == .text`. Numbers, booleans and `none` are written as literals: `.{number = 2}`, `.{boolean = true}`, `.none`.
+- `Json_Object`: an object's members, in order, and an index from each name to its position in `members`. A program may go over `members` itself; it changes an object through `json_set`, which keeps the two in step.
+- `Json_Error`: what went wrong and where. An empty `message` is no error; `line` and `column` count from 1.
+- `JSON_MAX_DEPTH`: how deep arrays and objects may nest in text `json_parse` reads.
+
+### Procedures
+
+- `json_parse :: (text: string) -> Json_Value, Json_Error`: reads `text`, one JSON value with white space around it, into a value. On an error it gives `none` and the error, having freed what it made.
+- `json_write :: (value: Json_Value, pretty: bool = false) -> string`: `value` as JSON text, which the caller frees with `free(text.data)`. Compact unless `pretty`: then each element and member is on a line of its own, indented by two spaces a level, with a space after each `:`. No line feed ends it.
+- `json_get :: (value: Json_Value, name: string) -> *Json_Value`: the member `name` of an object; null when `value` isn't an object or has no such member.
+- `json_at :: (value: Json_Value, index: int) -> *Json_Value`: element `index` of an array, from 0; null when `value` isn't an array or the index is outside it.
+- `json_count :: (value: Json_Value) -> int`: an array's elements or an object's members; 0 for any other value.
+- `json_free :: (value: *Json_Value)`: gives back everything `value` holds, at any depth, and leaves it `none`. A null pointer is fine, and so is freeing twice.
+- `json_text :: (s: string) -> Json_Value`: a text holding a copy of `s`.
+- `json_array :: () -> Json_Value`, `json_object :: () -> Json_Value`: an empty array, an empty object.
+- `json_set :: (object: *Json_Value, name: string, value: Json_Value) -> *Json_Value`: sets the member `name` to `value`, which the object then owns, and gives the member's value. A new name is copied and goes last; a name already there keeps its place, and its old value is freed. Null, taking nothing, when `object` is null or isn't an object.
+- `json_append :: (array: *Json_Value, value: Json_Value) -> *Json_Value`: adds `value`, which the array then owns, as the last element, and gives it. Null, taking nothing, when `array` is null or isn't an array.
+
+The pointers `json_get`, `json_at`, `json_set` and `json_append` give are places in the tree, valid until the array or object holding them next changes: a set or an append may move its elements. Writing through one changes the tree; free the old value first (`json_free(p); p.* = json_text("new");`).
+
+## How it behaves
+
+- **Objects** keep their members in order: writing a parsed object back keeps the order of the text. Names are found through a `Table(string, int)`. A name given twice in a text keeps the **last** value, in the place of the first, as `json_set` does: `{"a":1,"b":2,"a":3}` reads as `{"a":3,"b":2}`.
+- **Strings** are UTF-8. Every JSON escape is read: `\" \\ \/ \b \f \n \r \t` and `\uXXXX`, a surrogate pair becoming the one character it stands for. Invalid UTF-8, a lone surrogate, an unknown escape and a control character (below 0x20) written as it is are errors. `\u0000` is read as a zero byte. When writing, `"` and `\` are escaped, the control characters as `\b \f \n \r \t` or `\u00XX`, and the rest written as it is; a byte that isn't part of well-formed UTF-8 is written as `\ufffd`, so the text is always valid JSON.
+- **Numbers** are `float64`, read as RFC 8259's grammar has them (no leading zeros, `+`, `.5`, `1.`, NaN or Infinity) and rounded to the nearest `float64` by C's `strtod`. A number too large for a `float64` is an error; one too small is zero. Written, an integer below 2^53 is its digits, `-0` keeps its sign, and any other number is the shortest of C's `%.1g` to `%.17g` that reads back as the same `float64`, its exponent without `+` or leading zeros (`1e21`, `2.5e-7`). NaN and the infinities, which JSON has no text for, are written as `null`.
+- **Errors** are one sentence each, as Rig's own are, with the line and column, counted from 1. A line ends at a line feed; a column counts bytes. For example: `expected ',' or ']' after an array's element, found '}'`, `expected a value, found 'NaN'`, `a number can't have a leading zero, as in 012`, `lone surrogate '\ud800'; a high surrogate must be followed by a low one, as in \ud83d\ude00`, `invalid UTF-8 at byte 0xff`, `unterminated string`. `tests/errors.rig` has every one.
+- **Nesting** deeper than `JSON_MAX_DEPTH` (512) arrays and objects is an error, `arrays and objects nest more than 512 deep here`. `json_parse`, `json_write` and `json_free` walk a tree with loops and a stack of their own, not by recursion, so no text, and no tree built by hand, can run a program out of stack.
+- **White space** is JSON's four bytes. A UTF-8 byte-order mark at the start of the text is skipped, and line 1's columns are counted after it.
+- **Memory:** everything is allocated with `context.allocator`, at the call that makes it: a parsed tree, a text from `json_text`, a name `json_set` copies, the text `json_write` gives and an error's message. So a tree is freed with the allocator that was in the context when it was made, and memory from an arena or a pool works too. `json_free` gives a whole tree back; `free(text.data)` gives back what `json_write` gave, and `free(error.message.data)` an error's message. A value given to `json_set` or `json_append` belongs to the tree from then on: its text must be `context.allocator`'s, as `json_text` makes it, not a literal.
+- **While compiling**, in a `#run`, everything works as at run time. A `#run`'s result can't hold a resizable array, so it gives back what it needs of a tree (a count, a number, a text) rather than the tree.
+
+## Testing
+
+Each program in `tests/` is a Rig program that imports `json` (the repository's `rig.lock` says `module json`, so the tests find the module at the root), runs its checks with Basic's memory debugger as the context's allocator, prints each failure and a line of counts, and exits with status 1 when a check fails or memory isn't freed.
+
+- `parse.rig`: what each kind of value reads as, white space, order, duplicate names, the lookups, nesting to the limit;
+- `errors.rig`: every error message, at its line and column;
+- `write.rig`: compact and pretty text, numbers, escapes, and building trees with `json_set` and `json_append`;
+- `suite.rig`: accept and reject cases in the manner of JSONTestSuite's `y_` and `n_` files, and the parser's choices for its `i_` ones;
+- `memory.rig`: every prefix of a document, and every byte changed, parsed with nothing left; the context's allocator, an arena;
+- `compile_time.rig`: json in `#run`s.
+
+To build and run them all, from anywhere:
+
+```sh
+tests/run.sh                      # Linux; RIG=path/to/rig tests/run.sh for another rig
+```
+
+```powershell
+pwsh tests/run.ps1                # Windows; -Rig path\to\rig.exe for another rig
+```
+
+They are built into `build/tests/`, from the repository's root.
+
+## Continuous integration
+
+`.github/workflows/ci.yml` runs the tests on Linux and Windows. Until Rig 0.6.0 is released, it builds Rig from its repository at the commit `RIG_COMMIT` names (with Rig's own `scripts/get_llvm` and `build.sh` / `build.bat release`), caching LLVM and the built compiler. Once a release is out, the steps from "Check Rig out" to "Build Rig" can be replaced by a download of the release's archive (`rig-linux-x64.tar.gz`, `rig-windows-x64.zip`) and its unpacking, with `RIG` (or `-Rig`) naming the `rig` it holds.
+
+## Licence
+
+MIT: see [LICENSE](LICENSE).

@@ -10,10 +10,10 @@
 // the escapes \" \\ \b \f \n \r \t, \u00XX for the other control
 // characters, and the rest of their bytes as they are; a byte that isn't
 // part of well-formed UTF-8 is written as the escape of U+FFFD, the
-// replacement character, so the text is always
-// valid JSON. A number is written as the shortest text that reads back as
-// the same float64, an integer below 2^53 without a fraction or an
-// exponent; NaN and the infinities, which JSON has no text for, as null.
+// replacement character, so the text is always valid JSON. A number is
+// written with the fewest significant digits, 1 to 17, whose correctly
+// rounded text reads back as the same float64, an integer below 2^53 as
+// its digits; NaN and the infinities, which JSON has no text for, as null.
 json_write :: (value: Json_Value, pretty: bool = false) -> string {
     b: String_Builder;
     builder_init(*b);
