@@ -1,0 +1,233 @@
+// The values: their types, the procedures that build them, look into them
+// and free them.
+
+// A JSON value. A zeroed one is `none`, JSON's null (`null` is Rig's
+// keyword). A text, an array's elements and an object's members belong to
+// the value that holds them, and json_free gives them all back.
+Json_Value :: union #tagged {
+    none: void;              // null
+    boolean: bool;           // true, false
+    number: float64;
+    text: string;            // UTF-8, its escapes decoded
+    array: [..]Json_Value;
+    object: Json_Object;
+}
+
+// An object's member: its name, decoded as a text is, and its value.
+Json_Member :: struct {
+    name: string;
+    value: Json_Value;
+}
+
+// An object: its members in the order they were parsed or set, and an
+// index from each name to its member's position in `members`. A name is
+// there once: setting it again replaces its value in place.
+Json_Object :: struct {
+    members: [..]Json_Member;
+    index: Table(string, int);
+}
+
+// What went wrong in json_parse, and where: line and column count from 1,
+// the column in bytes, as Rig counts them. An empty message is no error.
+// The message is from context.allocator, which the caller gives back with
+// free(error.message.data).
+Json_Error :: struct {
+    message: string;
+    line: int;
+    column: int;
+}
+
+// How deep arrays and objects may nest in a text json_parse reads: deeper
+// is an error, as RFC 8259 lets a parser limit nesting. The stack doesn't
+// set it: json_parse, json_write and json_free walk a tree by loops, not
+// by recursion, so a tree of any depth, made by hand, is written and freed
+// too.
+JSON_MAX_DEPTH :: 512;
+
+// A text value holding a copy of `s`, from context.allocator.
+json_text :: (s: string) -> Json_Value {
+    return .{text = copy_string(s)};
+}
+
+// An empty array, which takes context.allocator at its first element.
+json_array :: () -> Json_Value {
+    elements: [..]Json_Value;
+    return .{array = elements};
+}
+
+// An empty object, which takes context.allocator at its first member.
+json_object :: () -> Json_Value {
+    return .{object = .{}};
+}
+
+// Sets the member `name` of the object `object` points at to `value`: a
+// new member goes last, with a copy of `name`; a member already there keeps
+// its place, and its old value is freed. The object owns `value` from then
+// on, so it must be no part of the tree already (that would be freed
+// twice, or here first): take a value out, leaving none, to move it. Gives the member's value, valid until the object next changes, or
+// null, taking nothing, when `object` is null or isn't an object.
+json_set :: (object: *Json_Value, name: string, value: Json_Value) -> *Json_Value {
+    if object == null { return null; }
+    if object.* == {
+        case .object;
+            return object_set(*it, copy_string(name), value);
+        case;
+            return null;
+    }
+}
+
+// Adds `value` as the last element of the array `array` points at, which
+// owns it from then on, so it must be no part of the tree already, as for
+// json_set. Gives the element, valid until the array next
+// grows, or null, taking nothing, when `array` is null or isn't an array.
+json_append :: (array: *Json_Value, value: Json_Value) -> *Json_Value {
+    if array == null { return null; }
+    if array.* == {
+        case .array;
+            array_add(*it, value);
+            return *it[it.count - 1];
+        case;
+            return null;
+    }
+}
+
+// The member `name` of an object, or null when `value` isn't an object or
+// has no such member.
+json_get :: (value: Json_Value, name: string) -> *Json_Value {
+    if value == {
+        case .object;
+            found := table_find(it.index, name);
+            if found == null { return null; }
+            return *it.members[found.*].value;
+        case;
+            return null;
+    }
+}
+
+// Element `index` of an array, from 0, or null when `value` isn't an array
+// or the index is outside it.
+json_at :: (value: Json_Value, index: int) -> *Json_Value {
+    if value == {
+        case .array;
+            if index < 0 || index >= it.count { return null; }
+            return *it[index];
+        case;
+            return null;
+    }
+}
+
+// How many elements an array has, or members an object; 0 for any other
+// value.
+json_count :: (value: Json_Value) -> int {
+    if value == {
+        case .array;  return it.count;
+        case .object; return it.members.count;
+        case;         return 0;
+    }
+}
+
+// Gives back everything `value` holds, at any depth, to context.allocator,
+// and leaves it `none`. A null pointer, and a value holding nothing of its
+// own (none, a boolean, a number), are left as they are.
+//
+// It walks the tree by a loop, not by recursion, so a tree of any depth
+// takes no more of the program's stack than a flat one: the arrays and
+// objects being freed are on a stack of its own, from context.allocator,
+// each freed from its last element or member to its first.
+json_free :: (value: *Json_Value) {
+    if value == null { return; }
+    open: [..]*Json_Value;
+    current := value;
+    while current != null {
+        if json_count(current.*) > 0 {
+            array_add(*open, current);
+        } else {
+            release(current);
+        }
+        current = null;
+        while open.count > 0 {
+            current = take_last(open[open.count - 1]);
+            if current != null { break; }
+            release(array_pop(*open));
+        }
+    }
+    array_free(*open);
+}
+
+#scope_module
+
+// Gives back what `value` holds itself, a text's bytes or an empty array's
+// or object's memory, and leaves it `none`.
+release :: (value: *Json_Value) {
+    if value.* == {
+        case .text;
+            free(it.data);
+        case .array;
+            array_free(*it);
+        case .object;
+            array_free(*it.members);
+            table_free(*it.index);
+        case;
+    }
+    value.* = .none;
+}
+
+// The last element of an array, or the value of an object's last member,
+// whose name it frees, taken out of its count, for json_free to free next;
+// null when there is none left.
+take_last :: (container: *Json_Value) -> *Json_Value {
+    if container.* == {
+        case .array;
+            if it.count == 0 { return null; }
+            element := *it[it.count - 1];
+            it.count -= 1;
+            return element;
+        case .object;
+            if it.members.count == 0 { return null; }
+            member := *it.members[it.members.count - 1];
+            it.members.count -= 1;
+            free(member.name.data);
+            return *member.value;
+        case;
+            return null;
+    }
+}
+
+// A copy of `s` from context.allocator; the zeroed string, allocating
+// nothing, for an empty one, so that free of its data does nothing.
+copy_string :: (s: string) -> string {
+    copy: string;
+    if s.count <= 0 { return copy; }
+    copy.data = cast(*u8) alloc(s.count);
+    copy_memory(copy.data, s.data, s.count);
+    copy.count = s.count;
+    return copy;
+}
+
+// Sets `name`'s member of `object` to `value`, as json_set says, taking
+// `name` (a copy from context.allocator) as well: it is freed when the
+// member is there already.
+object_set :: (object: *Json_Object, name: string, value: Json_Value) -> *Json_Value {
+    slot := object_slot(object, name);
+    slot.* = value;
+    return slot;
+}
+
+// The value of `name`'s member of `object`, freed and so `none`, for the
+// caller to set: a new member, last, when there is none of the name, which
+// takes `name`; else the member there, whose place it keeps, and `name` is
+// freed. Valid until the object next changes.
+object_slot :: (object: *Json_Object, name: string) -> *Json_Value {
+    found := table_find(object.index, name);
+    if found != null {
+        member := *object.members[found.*];
+        json_free(*member.value);
+        free(name.data);
+        return *member.value;
+    }
+    table_set(*object.index, name, object.members.count);
+    member: Json_Member;
+    member.name = name;
+    array_add(*object.members, member);
+    return *object.members[object.members.count - 1].value;
+}

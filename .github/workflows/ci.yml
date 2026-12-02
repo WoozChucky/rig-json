@@ -1,0 +1,69 @@
+# Builds Rig and runs json's tests with it, on Linux only, to keep the
+# Actions minutes down: Windows is tested locally, with tests/run.ps1,
+# before each push.
+#
+# Until Rig 0.6.0 is released, Rig is built from its repository at the
+# commit RIG_COMMIT names: one with module scopes and a project's own
+# module (rig.lock's `module json`), which the library needs. Each build is
+# cached by that commit, so a run after the first only fetches it; the
+# LLVM it is built with is cached too, by its fetching script, as Rig's own
+# CI caches it. To move to a release, replace the steps up to "Tests" with
+# a download of the release's archive (README.md, Continuous integration).
+
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+env:
+  RIG_COMMIT: cd277c6c56295a7f1f95ff97e7dd66e553eb7a6a
+
+jobs:
+  linux:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Check Rig out
+        uses: actions/checkout@v7
+        with:
+          repository: WoozChucky/rig
+          ref: ${{ env.RIG_COMMIT }}
+          path: .rig-src
+          persist-credentials: false
+
+      - name: Cache Rig
+        id: rig
+        uses: actions/cache@v6
+        with:
+          path: .rig-src/bin
+          key: rig-linux-${{ env.RIG_COMMIT }}-release
+
+      - name: Cache LLVM
+        if: steps.rig.outputs.cache-hit != 'true'
+        id: llvm
+        uses: actions/cache@v6
+        with:
+          path: .rig-src/deps/llvm-linux
+          key: llvm-23.1.5-linux-${{ hashFiles('.rig-src/scripts/get_llvm.sh') }}
+
+      - name: Get LLVM
+        if: steps.rig.outputs.cache-hit != 'true' && steps.llvm.outputs.cache-hit != 'true'
+        run: .rig-src/scripts/get_llvm.sh
+
+      - name: Build Rig
+        if: steps.rig.outputs.cache-hit != 'true'
+        run: .rig-src/build.sh release
+
+      # A locale whose decimal point is ',', for tests/locale.rig.
+      - name: de_DE locale
+        run: sudo locale-gen de_DE.UTF-8
+
+      - name: Tests
+        env:
+          RIG: .rig-src/bin/rig
+          JSON_TEST_LOCALE: required
+        run: tests/run.sh

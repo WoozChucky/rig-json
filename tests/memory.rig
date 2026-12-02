@@ -1,0 +1,141 @@
+// Memory: everything json makes comes from context.allocator, and goes
+// back with json_free, after any error too. The harness's memory debugger
+// is around every test, so a leak anywhere here fails the program.
+#load "support/check.rig";
+
+main :: () {
+    run_tests("memory", tests);
+}
+
+DOCUMENT :: "{\"name\":\"rig\",\"list\":[1,\"two\",{\"three\":[3,true,null]}],\"escaped\":\"a\\nb\\u00e9\\ud83d\\ude00\",\"empty\":{},\"none\":[],\"x\":-1.5e3}";
+
+tests :: () {
+    every_prefix_fails_cleanly();
+    every_byte_changed();
+    the_context_allocator();
+    an_arena();
+    error_messages();
+    deep_trees_by_hand();
+}
+
+deep_trees_by_hand :: () {
+    // Far deeper than JSON_MAX_DEPTH, which only json_parse holds to:
+    // json_write and json_free walk with loops, not recursion, so neither
+    // runs out of stack.
+    DEPTH :: 100000;
+    root := json_array();
+    innermost := *root;
+    for 1..DEPTH { innermost = json_append(innermost, json_array()); }
+    json_append(innermost, .{number = 1});
+    written := json_write(root);
+    check(written.count == 2 * (DEPTH + 1) + 1, "100001 arrays written");
+    check(count_of(written, "[") == DEPTH + 1 && count_of(written, "]") == DEPTH + 1 && find_string(written, "[1]") == DEPTH, "written whole");
+    free(written.data);
+    json_free(*root);
+    check(root == .none, "and freed");
+
+    root = json_object();
+    innermost = *root;
+    for 1..DEPTH { innermost = json_set(innermost, "a", json_object()); }
+    json_set(innermost, "a", json_text("end"));
+    written = json_write(root);
+    check(written.count == 6 * DEPTH + 11, "100001 objects written");
+    free(written.data);
+    json_free(*root);
+    check(root == .none, "and freed");
+
+    // Pretty text indents each level, so its size grows as the square of
+    // the depth: 2000 levels.
+    root = json_array();
+    innermost = *root;
+    for 1..2000 { innermost = json_append(innermost, json_array()); }
+    written = json_write(root, true);
+    check(count_of(written, "[") == 2001 && count_of(written, "]") == 2001 && count_of(written, "\n") == 4000, "2001 arrays written pretty");
+    free(written.data);
+    json_free(*root);
+}
+
+every_prefix_fails_cleanly :: () {
+    // Each prefix of the document but the whole one is an error, made
+    // after a part of the tree was built, which is freed.
+    for 0..DOCUMENT.count - 1 {
+        check(!parses(slice(DOCUMENT, 0, it)), tprint("prefix of {} bytes", it));
+    }
+    check(parses(DOCUMENT), "the whole document");
+}
+
+every_byte_changed :: () {
+    // The document with each byte made each of a few others, parsed: valid
+    // or not, what is made is freed.
+    copy := cast(*u8) alloc(DOCUMENT.count);
+    replacements := u8.[0, 9, 34, 44, 48, 58, 91, 92, 93, 117, 123, 125, 200, 255];
+    for index: 0..DOCUMENT.count - 1 {
+        for replacements {
+            copy_memory(copy, DOCUMENT.data, DOCUMENT.count);
+            copy[index] = it;
+            text: string;
+            text.data = copy;
+            text.count = DOCUMENT.count;
+            value, error := json_parse(text);
+            if error.message.count == 0 {
+                written := json_write(value, true);
+                free(written.data);
+            }
+            free(error.message.data);
+            json_free(*value);
+        }
+    }
+    free(copy);
+    check(true, "every byte changed");
+}
+
+the_context_allocator :: () {
+    // A debugger of its own, pushed in the context, sees every allocation
+    // of a parse, a write and a free, and nothing is left.
+    debugger: Memory_Debugger;
+    memory_debugger_init(*debugger);
+    output: String_Builder;
+    builder_init(*output, HEAP_ALLOCATOR);
+    debugger.output = *output;
+    inner := context;
+    inner.allocator = memory_debugger_allocator(*debugger);
+    push_context inner {
+        value, error := json_parse(DOCUMENT);
+        written := json_write(value);
+        check_text(written, raw("{\"name\":\"rig\",\"list\":[1,\"two\",{\"three\":[3,true,null]}],\"escaped\":\"a\\nb\\xc3\\xa9\\xf0\\x9f\\x98\\x80\",\"empty\":{},\"none\":[],\"x\":-1500}"), "written");
+        free(written.data);
+        json_free(*value);
+    }
+    check(debugger.allocations > 10, "the parse took its memory from the context's allocator");
+    check(memory_debugger_report(*debugger), "and gave it all back");
+    memory_debugger_free(*debugger);
+    builder_free(*output);
+}
+
+an_arena :: () {
+    // From an arena, json_free gives back to the arena, which keeps it
+    // until its free_all.
+    arena: Arena;
+    arena_init(*arena, 4096);
+    with_arena := context;
+    with_arena.allocator = arena_allocator(*arena);
+    push_context with_arena {
+        value, error := json_parse(DOCUMENT);
+        check(error.message.count == 0, "parsed in an arena");
+        check(json_count(value) == 6, "6 members");
+        json_free(*value);
+    }
+    free_all(arena_allocator(*arena));
+}
+
+error_messages :: () {
+    // A message is the caller's, from context.allocator; an empty one is
+    // the zeroed string, which free takes too.
+    value, error := json_parse("[1,]");
+    check(error.message.count > 0 && error.message.data != null, "a message");
+    free(error.message.data);
+    value, error = json_parse("[1]");
+    check(error.message.count == 0 && error.message.data == null, "no message");
+    free(error.message.data);
+    json_free(*value);
+}

@@ -1,0 +1,198 @@
+// json_parse: what each kind of value reads as, and the lookups json_get,
+// json_at and json_count over what it made.
+#load "support/check.rig";
+
+main :: () {
+    run_tests("parse", tests);
+}
+
+tests :: () {
+    literals();
+    numbers();
+    strings();
+    white_space();
+    arrays_and_objects();
+    duplicate_names();
+    lookups();
+    deep_nesting();
+}
+
+literals :: () {
+    value, error := json_parse("true");
+    check(error.message.count == 0 && error.line == 0 && error.column == 0, "no error is all zeros");
+    check(value == .boolean, "true is a boolean");
+    if value == { case .boolean; check(it, "true is true"); case; }
+
+    value, error = json_parse("false");
+    if value == { case .boolean; check(!it, "false is false"); case; check(false, "false is a boolean"); }
+
+    value, error = json_parse("null");
+    check(value == .none && error.message.count == 0, "null is none, with no error");
+
+    zeroed: Json_Value;
+    check(zeroed == .none, "a zeroed value is none");
+}
+
+numbers :: () {
+    check(parse_number_text("0") == 0, "0");
+    check(parse_number_text("-0") == 0, "-0");
+    check(parse_number_text("42") == 42, "42");
+    check(parse_number_text("-17") == -17, "-17");
+    check(parse_number_text("3.25") == 3.25, "3.25");
+    check(parse_number_text("-0.5") == -0.5, "-0.5");
+    check(parse_number_text("1e3") == 1000, "1e3");
+    check(parse_number_text("1E3") == 1000, "1E3");
+    check(parse_number_text("1e+3") == 1000, "1e+3");
+    check(parse_number_text("25e-2") == 0.25, "25e-2");
+    check(parse_number_text("0.1") == 0.1, "0.1");
+    check(parse_number_text("1.7976931348623157e308") == FLOAT64_LARGEST, "the largest float64");
+    check(parse_number_text("5e-324") > 0, "the smallest subnormal");
+    check(parse_number_text("1e-400") == 0, "too small is zero");
+    check(parse_number_text("9007199254740993") == 9007199254740992.0, "2^53 + 1 rounds to even");
+    check(parse_number_text("0.30000000000000004") == 0.1 + 0.2, "0.1 + 0.2");
+    check(parse_number_text("123456789012345678901234567890") == 1.2345678901234568e29, "many digits");
+
+    // A number longer than the parser's stack buffer is read from a copy
+    // on the heap.
+    long := "0.00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000001";
+    check(parse_number_text(long) == 0, "a long number");
+    check(parse_number_text("1.00000000000000000000000000000000000000000000000000000000000000000000000000000001") == 1, "a long fraction");
+
+    // -0 keeps its sign.
+    bits: Float64_Bits;
+    bits.value = parse_number_text("-0");
+    check(bits.bits == 0x8000000000000000, "-0 is negative zero");
+    bits.value = parse_number_text("-0.0e0");
+    check(bits.bits == 0x8000000000000000, "-0.0e0 is negative zero");
+}
+
+Float64_Bits :: union { value: float64; bits: u64; }
+
+strings :: () {
+    check_string("\"\"", "", "the empty string");
+    check_string("\"abc\"", "abc", "plain");
+    check_string("\"a\\\"b\"", "a\"b", "\\\"");
+    check_string("\"a\\\\b\"", "a\\b", "\\\\");
+    check_string("\"a\\/b\"", "a/b", "\\/");
+    check_string("\"\\b\\f\\n\\r\\t\"", raw("\\x08\\x0c\n\r\t"), "the short escapes");
+    check_string("\"\\u0041\\u00e9\\u20AC\\u07FF\\u0800\\uFFFF\"", raw("A\\xc3\\xa9\\xe2\\x82\\xac\\xdf\\xbf\\xe0\\xa0\\x80\\xef\\xbf\\xbf"), "\\u escapes, either case");
+    check_string("\"\\ud83d\\ude00\"", raw("\\xf0\\x9f\\x98\\x80"), "a surrogate pair");
+    check_string("\"\\uD834\\uDD1E\"", raw("\\xf0\\x9d\\x84\\x9e"), "a surrogate pair in upper case");
+    check_string("\"\\ud800\\udc00\"", raw("\\xf0\\x90\\x80\\x80"), "the first code point past the BMP");
+    check_string("\"\\udbff\\udfff\"", raw("\\xf4\\x8f\\xbf\\xbf"), "the last code point");
+    check_string("\"\\u0000\"", "\0", "a zero byte");
+    check_string(raw("\"caf\\xc3\\xa9 \\xe2\\x82\\xac \\xf0\\x9f\\x98\\x80\""), raw("caf\\xc3\\xa9 \\xe2\\x82\\xac \\xf0\\x9f\\x98\\x80"), "UTF-8 as it is");
+    check_string(raw("\"\\x7f\""), raw("\\x7f"), "DEL needs no escape");
+    check_string("\"a\\nb\\u0041c\"", "a\nbAc", "text between escapes");
+}
+
+check_string :: (text: string, expected: string, what: string, loc: Source_Code_Location = #caller_location) {
+    value, error := json_parse(text);
+    if value == {
+        case .text; check_text(it, expected, what, loc);
+        case; check(false, what, loc);
+    }
+    free(error.message.data);
+    json_free(*value);
+}
+
+white_space :: () {
+    check_round_trip(" \t\r\n[ 1 , \n 2 ]\r\n ", "[1,2]");
+    check_round_trip("{\r\n\t\"a\" : 1 \r\n}", "{\"a\":1}");
+    check_round_trip(raw("\\xef\\xbb\\xbf[1]"), "[1]");
+}
+
+arrays_and_objects :: () {
+    check_round_trip("[]", "[]");
+    check_round_trip("{}", "{}");
+    check_round_trip("[[]]", "[[]]");
+    check_round_trip("[{}]", "[{}]");
+    check_round_trip("[1,\"a\",true,false,null,[2],{\"b\":3}]", "[1,\"a\",true,false,null,[2],{\"b\":3}]");
+    check_round_trip("{\"z\":1,\"a\":2,\"m\":3}", "{\"z\":1,\"a\":2,\"m\":3}");
+    check_round_trip("{\"\":0}", "{\"\":0}");
+    check_round_trip("{\"a\":{\"b\":{\"c\":[1,{\"d\":null}]}}}", "{\"a\":{\"b\":{\"c\":[1,{\"d\":null}]}}}");
+
+    // Many members keep their order past the index's growth.
+    b: String_Builder;
+    builder_init(*b);
+    append_string(*b, "{");
+    for 0..99 {
+        if it > 0 { append_string(*b, ","); }
+        print_to_builder(*b, "\"k{}\":{}", 99 - it, it);
+    }
+    append_string(*b, "}");
+    text := builder_to_string(*b);
+    builder_free(*b);
+    check_round_trip(text, text);
+    value, error := json_parse(text);
+    check(json_count(value) == 100, "100 members");
+    found := json_get(value, "k0");
+    check(found != null && found.* == .number, "k0 is there");
+    if found.* == { case .number; check(it == 99, "k0 is the last member"); case; }
+    json_free(*value);
+    free(text.data);
+}
+
+duplicate_names :: () {
+    // The last value wins, in the first member's place.
+    check_round_trip("{\"a\":1,\"b\":2,\"a\":3}", "{\"a\":3,\"b\":2}");
+    check_round_trip("{\"a\":[1,2],\"a\":{\"x\":\"y\"},\"a\":\"z\"}", "{\"a\":\"z\"}");
+    value, error := json_parse("{\"a\":1,\"a\":2}");
+    check(json_count(value) == 1, "a duplicate name is one member");
+    json_free(*value);
+}
+
+lookups :: () {
+    value, error := json_parse("{\"name\":\"rig\",\"tags\":[\"a\",\"b\",\"c\"],\"nested\":{\"x\":1}}");
+    check(error.message.count == 0, "parses");
+
+    name := json_get(value, "name");
+    check(name != null && name.* == .text, "name is a text");
+    if name.* == { case .text; check_text(it, "rig", "name's text"); case; }
+
+    tags := json_get(value, "tags");
+    check(tags != null && json_count(tags.*) == 3, "tags has 3 elements");
+    second := json_at(tags.*, 1);
+    if second.* == { case .text; check_text(it, "b", "tags[1]"); case; check(false, "tags[1] is a text"); }
+    check(json_at(tags.*, 3) == null, "past the end is null");
+    check(json_at(tags.*, -1) == null, "a negative index is null");
+    check(json_at(value, 0) == null, "json_at of an object is null");
+    check(json_get(tags.*, "a") == null, "json_get of an array is null");
+    check(json_get(value, "missing") == null, "a missing member is null");
+    check(json_get(value, "Name") == null, "names are matched as written");
+    check(json_count(name.*) == 0, "a text counts 0");
+
+    x := json_get(json_get(value, "nested").*, "x");
+    if x.* == { case .number; check(it == 1, "nested.x"); case; check(false, "nested.x is a number"); }
+
+    // A lookup is a place in the tree: writing through it changes the tree.
+    x.* = .{boolean = true};
+    written := json_write(value);
+    check_text(written, "{\"name\":\"rig\",\"tags\":[\"a\",\"b\",\"c\"],\"nested\":{\"x\":true}}", "written through json_get");
+    free(written.data);
+
+    none: Json_Value;
+    check(json_get(none, "a") == null && json_at(none, 0) == null && json_count(none) == 0, "none has nothing");
+    json_free(*value);
+}
+
+deep_nesting :: () {
+    // JSON_MAX_DEPTH arrays nest; one more doesn't.
+    b: String_Builder;
+    builder_init(*b);
+    for 1..JSON_MAX_DEPTH { append_string(*b, "["); }
+    for 1..JSON_MAX_DEPTH { append_string(*b, "]"); }
+    text := builder_to_string(*b);
+    check(parses(text), "512 arrays nest");
+    free(text.data);
+
+    builder_reset(*b);
+    for 1..JSON_MAX_DEPTH { append_string(*b, "{\"a\":"); }
+    append_string(*b, "1");
+    for 1..JSON_MAX_DEPTH { append_string(*b, "}"); }
+    text = builder_to_string(*b);
+    check(parses(text), "512 objects nest");
+    check_round_trip(text, text);
+    free(text.data);
+    builder_free(*b);
+}

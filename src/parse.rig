@@ -1,0 +1,631 @@
+// Reading JSON text: json_parse and the parser under it.
+
+// Reads `text`, one JSON value with white space around it, into a value,
+// or gives `none` and an error saying what is wrong and where. The value's
+// memory, and the error's message, come from context.allocator: give the
+// value back with json_free and the message with free(error.message.data).
+// A UTF-8 byte-order mark at the very start is skipped.
+json_parse :: (text: string) -> Json_Value, Json_Error {
+    parser: Json_Parser;
+    parser.text = text;
+    builder_init(*parser.scratch);
+    parser.position = byte_order_mark(text);
+
+    skip_space(*parser);
+    value: Json_Value;
+    ok := parse_root(*parser, *value);
+    if ok {
+        skip_space(*parser);
+        if parser.position < text.count {
+            fail_found(*parser, parser.position, "expected the end of the text after the value");
+            json_free(*value);
+            ok = false;
+        }
+    }
+    builder_free(*parser.scratch);
+
+    if !ok {
+        error: Json_Error;
+        error.message = parser.message;
+        error.line, error.column = line_and_column(text, parser.failed_at);
+        return .none, error;
+    }
+    return value, .{};
+}
+
+#scope_module
+
+// How many bytes of UTF-8's byte-order mark, EF BB BF, `text` starts with:
+// 3 or 0.
+byte_order_mark :: (text: string) -> int {
+    if text.count >= 3 && text[0] == 0xEF && text[1] == 0xBB && text[2] == 0xBF { return 3; }
+    return 0;
+}
+
+// The bytes the parser looks for, by name.
+TAB :: 9;
+LINE_FEED :: 10;
+CARRIAGE_RETURN :: 13;
+SPACE :: 32;
+QUOTE :: 34;            // "
+APOSTROPHE :: 39;       // '
+PLUS :: 43;             // +
+COMMA :: 44;            // ,
+MINUS :: 45;            // -
+DOT :: 46;              // .
+SLASH :: 47;            // /
+DIGIT_ZERO :: 48;       // 0
+COLON :: 58;            // :
+UPPER_E :: 69;          // E
+BRACKET_OPEN :: 91;     // [
+BACKSLASH :: 92;        // \
+BRACKET_CLOSE :: 93;    // ]
+LOWER_E :: 101;         // e
+BRACE_OPEN :: 123;      // {
+BRACE_CLOSE :: 125;     // }
+
+Json_Parser :: struct {
+    text: string;
+    position: int;              // the next byte to read
+    depth: int;                 // the arrays and objects open around it
+    message: string;            // the first error's, empty while there's none
+    failed_at: int;             // the byte the first error is at
+    scratch: String_Builder;    // a string's bytes, while it has escapes
+}
+
+// The byte at `position`, or 0 past the end, which starts nothing JSON
+// reads, so a check of it fails there as on any byte that doesn't belong.
+peek :: (p: *Json_Parser) -> u8 {
+    if p.position >= p.text.count { return 0; }
+    return p.text[p.position];
+}
+
+skip_space :: (p: *Json_Parser) {
+    while p.position < p.text.count {
+        c := p.text[p.position];
+        if c != SPACE && c != TAB && c != LINE_FEED && c != CARRIAGE_RETURN { return; }
+        p.position += 1;
+    }
+}
+
+// Keeps `message` as the error, at byte `at`, unless there is one already:
+// the first error is the one said. Takes `message`, which is from
+// context.allocator.
+fail_with :: (p: *Json_Parser, at: int, message: string) {
+    if p.message.count > 0 {
+        free(message.data);
+        return;
+    }
+    p.message = message;
+    p.failed_at = at;
+}
+
+// An error whose message is `message`, copied.
+fail :: (p: *Json_Parser, at: int, message: string) {
+    fail_with(p, at, copy_string(message));
+}
+
+// An error whose message is `expected`, then ", found " and what is at
+// byte `at`, as describe_found writes it.
+fail_found :: (p: *Json_Parser, at: int, expected: string) {
+    b: String_Builder;
+    builder_init(*b);
+    append_string(*b, expected);
+    append_string(*b, ", found ");
+    describe_found(*b, p.text, at);
+    fail_with(p, at, builder_to_string(*b));
+    builder_free(*b);
+}
+
+// What is at byte `at` of `text`, for a message: "the end of the text";
+// a word, in quotes, when a letter starts one ('NaN', 'Infinity', 'nul'),
+// up to 24 bytes of it; a printable ASCII byte, or a well-formed UTF-8
+// character, in quotes; any other byte as "byte 0x1f".
+describe_found :: (b: *String_Builder, text: string, at: int) {
+    if at >= text.count {
+        append_string(b, "the end of the text");
+        return;
+    }
+    c := text[at];
+    if is_alpha(c) {
+        end := at;
+        while end < text.count && end - at < 24 && (is_alnum(text[end]) || text[end] == 95) { end += 1; }
+        append_byte(b, APOSTROPHE);
+        append_string(b, slice(text, at, end - at));
+        append_byte(b, APOSTROPHE);
+        return;
+    }
+    if c >= 32 && c < 127 {
+        append_byte(b, APOSTROPHE);
+        append_byte(b, c);
+        append_byte(b, APOSTROPHE);
+        return;
+    }
+    if c >= 128 {
+        code_point, count, ok := utf8_decode(text, at);
+        if ok {
+            append_byte(b, APOSTROPHE);
+            append_string(b, slice(text, at, count));
+            append_byte(b, APOSTROPHE);
+            return;
+        }
+    }
+    append_byte_number(b, c);
+}
+
+// "byte 0x" and the byte in two lowercase hex digits.
+append_byte_number :: (b: *String_Builder, c: u8) {
+    append_string(b, "byte 0x");
+    append_hex(b, c, 2);
+}
+
+// `value` in `digits` lowercase hex digits, zeros first.
+append_hex :: (b: *String_Builder, value: int, digits: int) {
+    HEX :: "0123456789abcdef";
+    shift := (digits - 1) * 4;
+    while shift >= 0 {
+        append_byte(b, HEX[(value >> shift) & 15]);
+        shift -= 4;
+    }
+}
+
+// The line and column of byte `at`, each from 1: a line ends at a line
+// feed, and a column counts bytes, after the byte-order mark on line 1.
+line_and_column :: (text: string, at: int) -> int, int {
+    line := 1;
+    line_start := byte_order_mark(text);
+    end := min(at, text.count);
+    for 0..end - 1 {
+        if text[it] == LINE_FEED {
+            line += 1;
+            line_start = it + 1;
+        }
+    }
+    return line, at - line_start + 1;
+}
+
+// The parser reads a value by a loop, not by recursion: the arrays and
+// objects not yet closed are on a stack of its own, in memory from
+// context.allocator, so a text nested JSON_MAX_DEPTH deep takes no more of
+// the program's stack than a flat one. Each value is written straight to
+// its place: the root, an array's new last element, or an object's
+// member. A procedure that reads a value into `out`, which is `none` when
+// it's called, gives whether it could, and leaves `out` none when it
+// couldn't; the root is freed whole when the text fails.
+
+parse_root :: (p: *Json_Parser, root: *Json_Value) -> bool {
+    open: [..]*Json_Value;
+    ok := parse_values(p, root, *open);
+    array_free(*open);
+    if !ok { json_free(root); }
+    return ok;
+}
+
+// Reads the value at `position` into `root`, with every value inside it.
+// `open` holds the arrays and objects begun and not yet ended, the
+// innermost last: each is a value inside the one before it, which doesn't
+// grow, and so doesn't move it, until it ends.
+parse_values :: (p: *Json_Parser, root: *Json_Value, open: *[..]*Json_Value) -> bool {
+    slot := root;   // where the next value goes
+    while true {
+        // A value, into slot: an array or an object is begun, and its first
+        // element or member read next, unless it ends at once.
+        skip_space(p);
+        c := peek(p);
+        if c == BRACKET_OPEN || c == BRACE_OPEN {
+            if open.*.count >= JSON_MAX_DEPTH {
+                fail_with(p, p.position, sprint("arrays and objects nest more than {} deep here", JSON_MAX_DEPTH));
+                return false;
+            }
+            closing := BRACKET_CLOSE;
+            if c == BRACKET_OPEN {
+                slot.* = json_array();
+            } else {
+                slot.* = json_object();
+                closing = BRACE_CLOSE;
+            }
+            p.position += 1;
+            skip_space(p);
+            if peek(p) != closing {
+                array_add(open, slot);
+                slot = next_slot(p, slot);
+                if slot == null { return false; }
+                continue;
+            }
+            p.position += 1;
+        } else if !parse_scalar(p, slot) {
+            return false;
+        }
+
+        // After a value: the innermost open array or object goes on after a
+        // ',', with its next value, or ends, and then the one around it is
+        // after a value in turn.
+        while true {
+            if open.*.count == 0 { return true; }
+            container := open.*[open.*.count - 1];
+            is_array := container.* == .array;
+            skip_space(p);
+            c = peek(p);
+            if c == COMMA {
+                p.position += 1;
+                slot = next_slot(p, container);
+                if slot == null { return false; }
+                break;
+            }
+            if (is_array && c == BRACKET_CLOSE) || (!is_array && c == BRACE_CLOSE) {
+                p.position += 1;
+                array_pop(open);
+                continue;
+            }
+            if is_array {
+                fail_found(p, p.position, "expected ',' or ']' after an array's element");
+            } else {
+                fail_found(p, p.position, "expected ',' or '}' after an object's member");
+            }
+            return false;
+        }
+    }
+}
+
+// Where the next value of the open array or object `container` goes: a
+// new last element; or, once its name and ':' are read, the member's value.
+// Null, failing, when the name or the ':' isn't there.
+next_slot :: (p: *Json_Parser, container: *Json_Value) -> *Json_Value {
+    if container.* == {
+        case .array;
+            array_add(*it, .none);
+            return *it[it.count - 1];
+        case .object;
+            skip_space(p);
+            if peek(p) != QUOTE {
+                fail_found(p, p.position, "expected a member's name in double quotes");
+                return null;
+            }
+            name, ok := parse_string(p);
+            if !ok { return null; }
+            skip_space(p);
+            if peek(p) != COLON {
+                fail_found(p, p.position, "expected ':' after the member's name");
+                free(name.data);
+                return null;
+            }
+            p.position += 1;
+            return object_slot(*it, name);
+        case;
+            return null;
+    }
+}
+
+// A value that isn't an array or an object.
+parse_scalar :: (p: *Json_Parser, out: *Json_Value) -> bool {
+    c := peek(p);
+    if c == QUOTE                { return parse_text(p, out); }
+    if is_digit(c) || c == MINUS { return parse_number(p, out); }
+    return parse_word(p, out);
+}
+
+// A string value.
+parse_text :: (p: *Json_Parser, out: *Json_Value) -> bool {
+    text, ok := parse_string(p);
+    if ok { out.* = .{text = text}; }
+    return ok;
+}
+
+// true, false or null; or, for any other byte, the error of a value that
+// isn't one.
+parse_word :: (p: *Json_Parser, out: *Json_Value) -> bool {
+    c := peek(p);
+    if c == PLUS {
+        fail(p, p.position, "a number can't start with '+'");
+        return false;
+    }
+    if c == DOT && is_digit(byte_at(p.text, p.position + 1)) {
+        fail(p, p.position, "a number needs a digit before its '.', as in 0.5");
+        return false;
+    }
+    if is_alpha(c) {
+        word := word_at(p.text, p.position);
+        if word == "true"  { p.position += 4; out.* = .{boolean = true};  return true; }
+        if word == "false" { p.position += 5; out.* = .{boolean = false}; return true; }
+        if word == "null"  { p.position += 4; out.* = .none;              return true; }
+    }
+    fail_found(p, p.position, "expected a value");
+    return false;
+}
+
+// The byte at `index` of `text`, or 0 outside it.
+byte_at :: (text: string, index: int) -> u8 {
+    if index < 0 || index >= text.count { return 0; }
+    return text[index];
+}
+
+// The letters, digits and underscores from `at` on.
+word_at :: (text: string, at: int) -> string {
+    end := at;
+    while end < text.count && (is_alnum(text[end]) || text[end] == 95) { end += 1; }
+    return slice(text, at, end - at);
+}
+
+// A string, from its opening quote at `position` to its closing one: its
+// bytes with the escapes decoded, a copy from context.allocator (the zeroed
+// string for ""). Checks that it is well-formed UTF-8 with no control
+// character in it as it is.
+parse_string :: (p: *Json_Parser) -> string, bool {
+    empty: string;
+    start := p.position;
+    p.position += 1;
+    run_start := p.position;      // the bytes not yet copied to scratch
+    escaped := false;             // whether scratch holds the bytes before them
+    builder_reset(*p.scratch);
+    while true {
+        if p.position >= p.text.count {
+            fail(p, start, "unterminated string");
+            return empty, false;
+        }
+        c := p.text[p.position];
+        if c == QUOTE {
+            run := slice(p.text, run_start, p.position - run_start);
+            p.position += 1;
+            if !escaped { return copy_string(run), true; }
+            append_string(*p.scratch, run);
+            if p.scratch.count == 0 { return empty, true; }
+            return builder_to_string(*p.scratch), true;
+        }
+        if c == BACKSLASH {
+            append_string(*p.scratch, slice(p.text, run_start, p.position - run_start));
+            escaped = true;
+            if !parse_escape(p, start) { return empty, false; }
+            run_start = p.position;
+            continue;
+        }
+        if c < 32 {
+            b: String_Builder;
+            builder_init(*b);
+            append_byte_number(*b, c);
+            append_string(*b, " can't be in a string as it is; write it as ");
+            append_escape(*b, c);
+            fail_with(p, p.position, builder_to_string(*b));
+            builder_free(*b);
+            return empty, false;
+        }
+        if c < 128 {
+            p.position += 1;
+            continue;
+        }
+        code_point, count, ok := utf8_decode(p.text, p.position);
+        if !ok {
+            b: String_Builder;
+            builder_init(*b);
+            append_string(*b, "invalid UTF-8 at ");
+            append_byte_number(*b, c);
+            fail_with(p, p.position, builder_to_string(*b));
+            builder_free(*b);
+            return empty, false;
+        }
+        p.position += count;
+    }
+}
+
+// The escape at `position`, its backslash, appended to scratch decoded;
+// false, failing, for one that isn't JSON's. `start` is the string's
+// opening quote, where a string the text ends in is reported.
+parse_escape :: (p: *Json_Parser, start: int) -> bool {
+    at := p.position;
+    if at + 1 >= p.text.count {
+        fail(p, start, "unterminated string");
+        return false;
+    }
+    e := p.text[at + 1];
+    p.position += 2;
+    if e == {
+        case QUOTE;     append_byte(*p.scratch, QUOTE);
+        case BACKSLASH; append_byte(*p.scratch, BACKSLASH);
+        case SLASH;     append_byte(*p.scratch, SLASH);
+        case 98;        append_byte(*p.scratch, 8);                 // \b
+        case 102;       append_byte(*p.scratch, 12);                // \f
+        case 110;       append_byte(*p.scratch, LINE_FEED);         // \n
+        case 114;       append_byte(*p.scratch, CARRIAGE_RETURN);   // \r
+        case 116;       append_byte(*p.scratch, TAB);               // \t
+        case 117;                                                    // \u
+            code_point, ok := read_hex4(p, at);
+            if !ok { return false; }
+            if code_point >= 0xDC00 && code_point <= 0xDFFF {
+                fail_surrogate(p, at, "; a low surrogate must follow a high one, as in \\ud83d\\ude00");
+                return false;
+            }
+            if code_point >= 0xD800 && code_point <= 0xDBFF {
+                if byte_at(p.text, p.position) != BACKSLASH || byte_at(p.text, p.position + 1) != 117 {
+                    fail_surrogate(p, at, "; a high surrogate must be followed by a low one, as in \\ud83d\\ude00");
+                    return false;
+                }
+                second := p.position;
+                low, low_ok := read_hex4(p, second);
+                if !low_ok { return false; }
+                if low < 0xDC00 || low > 0xDFFF {
+                    fail_surrogate(p, at, "; a high surrogate must be followed by a low one, as in \\ud83d\\ude00");
+                    return false;
+                }
+                code_point = 0x10000 + ((code_point - 0xD800) << 10) + (low - 0xDC00);
+            }
+            buffer: [UTF8_MAX_BYTES]u8;
+            count := utf8_encode(code_point, buffer);
+            for 0..count - 1 { append_byte(*p.scratch, buffer[it]); }
+        case;
+            b: String_Builder;
+            builder_init(*b);
+            append_string(*b, "unknown escape sequence ");
+            if e >= 32 && e < 127 {
+                append_string(*b, "'\\");
+                append_byte(*b, e);
+                append_byte(*b, APOSTROPHE);
+            } else {
+                append_string(*b, "'\\' then ");
+                append_byte_number(*b, e);
+            }
+            fail_with(p, at, builder_to_string(*b));
+            builder_free(*b);
+            return false;
+    }
+    return true;
+}
+
+// The four hex digits of the \u escape at `at`, its backslash, after which
+// `position` goes on; false, failing, when there aren't four.
+read_hex4 :: (p: *Json_Parser, at: int) -> int, bool {
+    value := 0;
+    for 0..3 {
+        digit := digit_value(byte_at(p.text, at + 2 + it));
+        if digit < 0 || digit > 15 {
+            fail(p, at, "'\\u' needs four hex digits, as in \\u00e9");
+            return 0, false;
+        }
+        value = value * 16 + digit;
+    }
+    p.position = at + 6;
+    return value, true;
+}
+
+// "lone surrogate '\ud800'" and then `rest`, at `at`.
+fail_surrogate :: (p: *Json_Parser, at: int, rest: string) {
+    b: String_Builder;
+    builder_init(*b);
+    append_string(*b, "lone surrogate '");
+    append_string(*b, slice(p.text, at, 6));
+    append_byte(*b, APOSTROPHE);
+    append_string(*b, rest);
+    fail_with(p, at, builder_to_string(*b));
+    builder_free(*b);
+}
+
+// The escape a control character is written with: its short one when it
+// has one, as \n, else \u and four hex digits.
+append_escape :: (b: *String_Builder, c: u8) {
+    if c == {
+        case 8;               append_string(b, "\\b");
+        case 12;              append_string(b, "\\f");
+        case LINE_FEED;       append_string(b, "\\n");
+        case CARRIAGE_RETURN; append_string(b, "\\r");
+        case TAB;             append_string(b, "\\t");
+        case;
+            append_string(b, "\\u");
+            append_hex(b, c, 4);
+    }
+}
+
+// A number, from its first byte, '-' or a digit, as RFC 8259's grammar
+// has it, read by C's strtod, correctly rounded to the nearest float64.
+parse_number :: (p: *Json_Parser, out: *Json_Value) -> bool {
+    text := p.text;
+    start := p.position;
+    if peek(p) == MINUS { p.position += 1; }
+    if !is_digit(peek(p)) {
+        fail_found(p, p.position, "expected a digit after '-'");
+        return false;
+    }
+    if peek(p) == DIGIT_ZERO {
+        p.position += 1;
+        if is_digit(peek(p)) {
+            fail(p, p.position - 1, "a number can't have a leading zero, as in 012");
+            return false;
+        }
+    } else {
+        while is_digit(peek(p)) { p.position += 1; }
+    }
+    if peek(p) == DOT {
+        p.position += 1;
+        if !is_digit(peek(p)) {
+            fail_found(p, p.position, "expected a digit after a number's '.'");
+            return false;
+        }
+        while is_digit(peek(p)) { p.position += 1; }
+    }
+    if peek(p) == LOWER_E || peek(p) == UPPER_E {
+        p.position += 1;
+        if peek(p) == PLUS || peek(p) == MINUS { p.position += 1; }
+        if !is_digit(peek(p)) {
+            fail_found(p, p.position, "expected a digit in a number's exponent");
+            return false;
+        }
+        while is_digit(peek(p)) { p.position += 1; }
+    }
+
+    number := slice(text, start, p.position - start);
+    value, whole := read_float(number);
+    if value - value != 0 || !whole {
+        b: String_Builder;
+        builder_init(*b);
+        append_byte(*b, APOSTROPHE);
+        if number.count > 24 {
+            append_string(*b, slice(number, 0, 20));
+            append_string(*b, "...");
+        } else {
+            append_string(*b, number);
+        }
+        if whole {
+            append_string(*b, "' is too large for a float64");
+        } else {
+            // Not seen with Windows' or glibc's strtod, which read every
+            // text of the grammar given the locale's decimal point: a
+            // guard against a C library that wouldn't.
+            append_string(*b, "' can't be read by C's strtod");
+        }
+        fail_with(p, start, builder_to_string(*b));
+        builder_free(*b);
+        return false;
+    }
+    out.* = .{number = value};
+    return true;
+}
+
+// `number`, text of RFC 8259's grammar, as a float64, read by C's strtod,
+// and whether strtod read all of it. strtod reads the C locale's decimal
+// point, which a program may have set to ',' (setlocale), so the copy it
+// is given has that in place of the '.'. The copy, ended by a zero, is on
+// the stack when it is short and from context.allocator when it isn't.
+read_float :: (number: string) -> float64, bool {
+    point_buffer: [DECIMAL_POINT_BUFFER]u8;
+    point := decimal_point(point_buffer);
+    size := number.count + point.count + 1;
+    buffer: [64]u8;
+    data := buffer.data;
+    if size > buffer.count { data = cast(*u8) alloc(size); }
+    count := 0;
+    for number {
+        if it == DOT {
+            for point { data[count] = it; count += 1; }
+        } else {
+            data[count] = it;
+            count += 1;
+        }
+    }
+    data[count] = 0;
+    end: *u8;
+    value := c_strtod(data, *end);
+    whole := cast(int) end - cast(int) data == count;
+    if data != buffer.data { free(data); }
+    return value, whole;
+}
+
+DECIMAL_POINT_BUFFER :: 32;
+
+// The decimal point of the C locale, as snprintf writes it: the bytes
+// between the 1 and the 5 of 1.5 written "%.1f". It is asked of snprintf,
+// not of localeconv, so that it is the locale of the C library whose
+// snprintf and strtod json calls: in a #run on Windows they are the
+// compiler's own, while localeconv and setlocale come from ucrtbase.dll, a
+// C runtime of its own with a locale of its own (spec 10.8). The point is
+// written into `buffer`, which it views; "." when there is none.
+decimal_point :: (buffer: []u8) -> string {
+    c_snprintf(buffer.data, cast(u64) buffer.count, "%.1f", 1.5);
+    point: string;
+    point.data = *buffer[1];
+    while 1 + point.count < buffer.count && buffer[1 + point.count] != 0 && buffer[1 + point.count] != 53 {
+        point.count += 1;   // up to the 5 (byte 53)
+    }
+    if buffer[0] != 49 || point.count == 0 || 1 + point.count >= buffer.count || buffer[1 + point.count] != 53 {
+        return ".";
+    }
+    return point;
+}
+
+c_strtod :: (s: *u8, end: **u8) -> float64 #foreign libc "strtod";
