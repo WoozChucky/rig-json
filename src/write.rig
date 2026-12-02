@@ -193,7 +193,8 @@ write_number :: (b: *String_Builder, value: float64) {
 
     // As %g writes it, but for its decimal point, always '.', and its
     // exponent, written as 1e21 and 1e-7 rather than 1e+21 and 1e-07.
-    point := decimal_point();
+    point_buffer: [DECIMAL_POINT_BUFFER]u8;
+    point := decimal_point(point_buffer);
     i := 0;
     while buffer[i] != 0 {
         c := buffer[i];

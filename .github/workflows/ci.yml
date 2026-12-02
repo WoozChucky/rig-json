@@ -65,4 +65,5 @@ jobs:
       - name: Tests
         env:
           RIG: .rig-src/bin/rig
+          JSON_TEST_LOCALE: required
         run: tests/run.sh

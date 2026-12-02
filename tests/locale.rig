@@ -1,9 +1,10 @@
 // Numbers whatever the C locale: a program may set one whose decimal point
 // is ',' (setlocale), which C's strtod and snprintf then read and write.
-// json reads and writes JSON's '.' all the same. The test needs such a
-// locale on the system: Windows has de-DE; on Linux it is de_DE.UTF-8,
-// which CI generates (locale-gen). Without one, it says so and checks the
-// C locale's numbers alone.
+// json reads and writes JSON's '.' all the same, at run time and in a
+// #run. The test needs such a locale on the system: Windows has de-DE; on
+// Linux it is de_DE.UTF-8, which CI generates (locale-gen). Without one, it
+// says so and checks the C locale's numbers alone, unless the environment
+// variable JSON_TEST_LOCALE is set, as CI sets it: then that is a failure.
 #load "support/check.rig";
 
 main :: () {
@@ -19,17 +20,40 @@ main :: () {
 }
 
 setlocale :: (category: s32, name: *u8) -> *u8 #foreign libc;
+c_snprintf_check :: (buffer: *u8, size: u64, format: *u8, ..) -> s32 #foreign libc "snprintf";
+
+// Sets a locale whose decimal point is ','; false when there is none.
+set_comma_locale :: () -> bool {
+    for COMMA_LOCALES {
+        if setlocale(LC_NUMERIC, it.data) != null { return true; }
+    }
+    return false;
+}
+
+// What json makes of numbers under a ',' locale, while compiling: on
+// Linux the compiler's own C library has the locale set; on Windows a
+// #run's setlocale is ucrtbase.dll's, while its snprintf and strtod are
+// the compiler's own, which json must not mix up (spec 10.8). The locale
+// is put back after.
+IN_A_RUN :: #run numbers_in_a_run();
+
+numbers_in_a_run :: () -> string {
+    set := set_comma_locale();
+    value, error := json_parse("[1.5,0.25,-2.5e-7,123.456]");
+    written := json_write(value);
+    json_free(*value);
+    setlocale(LC_NUMERIC, "C");
+    if error.message.count > 0 { return error.message; }
+    return written;
+}
 
 tests :: () {
+    check_text(IN_A_RUN, "[1.5,0.25,-2.5e-7,123.456]", "numbers in a #run with a ',' locale");
     numbers();
-    set := false;
-    for COMMA_LOCALES {
-        if setlocale(LC_NUMERIC, it.data) != null {
-            set = true;
-            break;
-        }
-    }
-    if !set {
+    if !set_comma_locale() {
+        value, required := get_environment("JSON_TEST_LOCALE");
+        free(value.data);
+        check(!required, "JSON_TEST_LOCALE is set, but there's no locale with a ',' decimal point");
         print("locale: no locale with a ',' decimal point here; the C locale's numbers alone\n");
         return;
     }
@@ -40,8 +64,6 @@ tests :: () {
     numbers();
     setlocale(LC_NUMERIC, "C");
 }
-
-c_snprintf_check :: (buffer: *u8, size: u64, format: *u8, ..) -> s32 #foreign libc "snprintf";
 
 numbers :: () {
     check_round_trip("[1.5,2.25,-0.125,1e-7,3.141592653589793,1.7976931348623157e308]",

@@ -101,7 +101,7 @@ JSON_MAX_DEPTH :: 512;
 
 The pointers `json_get`, `json_at`, `json_set` and `json_append` give are places in the tree, valid until the array or object holding them next changes: a set or an append may move its elements. Writing through one changes the tree; free the old value first (`json_free(p); p.* = json_text("new");`).
 
-A value given to `json_set` or `json_append` must be one the tree doesn't hold already, whole or in part, and must be given once: a copy of a value shares its memory, so the tree would free it twice. `json_set` frees the member's old value first, so `json_set(*root, "a", json_get(root, "a").*)` writes freed memory, and so does replacing an object with one of its own members. To move a value within a tree, take it out first, leaving `none` in its place:
+A value given to `json_set` or `json_append` must be one the tree doesn't hold already, whole or in part, and must be given once: a copy of a value shares its memory, so the tree would free it twice. `json_set` frees the member's old value first, so after `json_set(*root, "a", json_get(root, "a").*)` the tree holds memory already freed, which writing reads and `json_free` frees again; so does replacing a member with a value inside it. To move a value within a tree, take it out first, leaving `none` in its place:
 
 ```rig
 inner := json_get(config, "inner");
@@ -119,7 +119,7 @@ json_set(*config, "settings", moved);
 - **Nesting** deeper than `JSON_MAX_DEPTH` (512) arrays and objects is an error, `arrays and objects nest more than 512 deep here`. `json_parse`, `json_write` and `json_free` walk a tree with loops and a stack of their own, not by recursion, so no text, and no tree built by hand, can run a program out of stack.
 - **White space** is JSON's four bytes. A UTF-8 byte-order mark at the start of the text is skipped, and line 1's columns are counted after it.
 - **Memory:** everything is allocated with `context.allocator`, at the call that makes it: a parsed tree, a text from `json_text`, a name `json_set` copies, the text `json_write` gives and an error's message. So a tree is freed with the allocator that was in the context when it was made, and memory from an arena or a pool works too. Make, change and free a tree with one allocator in the context: `json_free` gives texts and names back to the context's allocator, and arrays and objects to the allocator each took when it first grew, so a tree whose parts come from two allocators can't be freed whole. `json_free` gives a whole tree back; `free(text.data)` gives back what `json_write` gave, and `free(error.message.data)` an error's message. A value given to `json_set` or `json_append` belongs to the tree from then on: its text must be `context.allocator`'s, as `json_text` makes it, not a literal.
-- **While compiling**, in a `#run`, everything works as at run time. A `#run`'s result can't hold a resizable array, so it gives back what it needs of a tree (a count, a number, a text) rather than the tree.
+- **While compiling**, in a `#run`, everything works as at run time, numbers under a C locale whose decimal point is `,` too: json asks `snprintf` for the decimal point, so it is that of the C library whose `snprintf` and `strtod` it calls, which in a `#run` on Windows is the compiler's own, not the `ucrtbase.dll` whose `setlocale` a `#run` calls (Rig's spec, 10.8). A `#run`'s result can't hold a resizable array, so it gives back what it needs of a tree (a count, a number, a text) rather than the tree.
 
 ## Testing
 
@@ -130,7 +130,7 @@ Each program in `tests/` is a Rig program that imports `json` (the repository's 
 - `write.rig`: compact and pretty text, numbers, escapes, and building trees with `json_set` and `json_append`;
 - `suite.rig`: accept and reject cases in the manner of JSONTestSuite's `y_` and `n_` files, and the parser's choices for its `i_` ones;
 - `memory.rig`: every prefix of a document, and every byte changed, parsed with nothing left; the context's allocator, an arena; trees 100000 deep, built by hand, written and freed;
-- `locale.rig`: numbers under a C locale whose decimal point is `,` (Windows' `de-DE`, Linux's `de_DE.UTF-8`, which CI generates; skipped where there is none);
+- `locale.rig`: numbers under a C locale whose decimal point is `,`, at run time and in a `#run` (Windows' `de-DE`, Linux's `de_DE.UTF-8`, which CI generates; skipped where there is none, unless `JSON_TEST_LOCALE` is set, as CI sets it);
 - `compile_time.rig`: json in `#run`s.
 
 To build and run them all, from anywhere:

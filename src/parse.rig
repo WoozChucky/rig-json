@@ -564,8 +564,9 @@ parse_number :: (p: *Json_Parser, out: *Json_Value) -> bool {
         if whole {
             append_string(*b, "' is too large for a float64");
         } else {
-            // Not seen with any C library: strtod reads every text of
-            // the grammar, given the locale's decimal point.
+            // Not seen with Windows' or glibc's strtod, which read every
+            // text of the grammar given the locale's decimal point: a
+            // guard against a C library that wouldn't.
             append_string(*b, "' can't be read by C's strtod");
         }
         fail_with(p, start, builder_to_string(*b));
@@ -582,7 +583,8 @@ parse_number :: (p: *Json_Parser, out: *Json_Value) -> bool {
 // is given has that in place of the '.'. The copy, ended by a zero, is on
 // the stack when it is short and from context.allocator when it isn't.
 read_float :: (number: string) -> float64, bool {
-    point := decimal_point();
+    point_buffer: [DECIMAL_POINT_BUFFER]u8;
+    point := decimal_point(point_buffer);
     size := number.count + point.count + 1;
     buffer: [64]u8;
     data := buffer.data;
@@ -604,19 +606,26 @@ read_float :: (number: string) -> float64, bool {
     return value, whole;
 }
 
-// The C locale's decimal point, as localeconv gives it: "." unless the
-// program set another locale's numbers.
-decimal_point :: () -> string {
+DECIMAL_POINT_BUFFER :: 32;
+
+// The decimal point of the C locale, as snprintf writes it: the bytes
+// between the 1 and the 5 of 1.5 written "%.1f". It is asked of snprintf,
+// not of localeconv, so that it is the locale of the C library whose
+// snprintf and strtod json calls: in a #run on Windows they are the
+// compiler's own, while localeconv and setlocale come from ucrtbase.dll, a
+// C runtime of its own with a locale of its own (spec 10.8). The point is
+// written into `buffer`, which it views; "." when there is none.
+decimal_point :: (buffer: []u8) -> string {
+    c_snprintf(buffer.data, cast(u64) buffer.count, "%.1f", 1.5);
     point: string;
-    point.data = c_localeconv().*;
-    if point.data == null { return "."; }
-    while point.data[point.count] != 0 { point.count += 1; }
-    if point.count == 0 { return "."; }
+    point.data = *buffer[1];
+    while 1 + point.count < buffer.count && buffer[1 + point.count] != 0 && buffer[1 + point.count] != 53 {
+        point.count += 1;   // up to the 5 (byte 53)
+    }
+    if buffer[0] != 49 || point.count == 0 || 1 + point.count >= buffer.count || buffer[1 + point.count] != 53 {
+        return ".";
+    }
     return point;
 }
 
 c_strtod :: (s: *u8, end: **u8) -> float64 #foreign libc "strtod";
-
-// localeconv's struct lconv starts with its decimal_point, a C string,
-// which is all json reads of it.
-c_localeconv :: () -> **u8 #foreign libc "localeconv";
