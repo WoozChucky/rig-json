@@ -3,7 +3,9 @@
 #   pwsh tests/run.ps1                         with the rig on the PATH
 #   pwsh tests/run.ps1 -Rig C:\rig\rig.exe
 #
-# Each tests\NAME.rig is built into build\tests\NAME.exe, from the
+# It first runs rig fetch, which puts the libraries rig.lock names (utf8)
+# in the cache, going to the network only for one the cache hasn't got.
+# Each tests\NAME.rig is then built into build\tests\NAME.exe, from the
 # repository's root, whose rig.lock lets the tests #import "json";, and
 # run. A test prints its failures and a last line of counts, and exits with
 # status 1 when a check fails or memory isn't freed
@@ -19,6 +21,8 @@ New-Item -ItemType Directory -Force build\tests | Out-Null
 
 & $Rig version
 if ($LASTEXITCODE -ne 0) { Write-Error "run.ps1: can't run '$Rig'; give rig's path with -Rig"; exit 1 }
+& $Rig fetch
+if ($LASTEXITCODE -ne 0) { Write-Error "run.ps1: rig fetch couldn't put json's dependencies in the cache"; exit 1 }
 
 $failed = 0
 $total = 0
