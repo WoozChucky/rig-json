@@ -3,8 +3,9 @@
 # before each push.
 #
 # Until Rig 0.6.0 is released, Rig is built from its repository at the
-# commit RIG_COMMIT names: one with module scopes and a project's own
-# module (rig.lock's `module json`), which the library needs. Each build is
+# commit RIG_COMMIT names: one with module scopes, a project's own module
+# (rig.lock's `module json`) and rig fetch over HTTPS (for utf8), which the
+# library needs. Each build is
 # cached by that commit, so a run after the first only fetches it; the
 # LLVM it is built with is cached too, by its fetching script, as Rig's own
 # CI caches it. To move to a release, replace the steps up to "Tests" with
@@ -61,6 +62,11 @@ jobs:
       # A locale whose decimal point is ',', for tests/locale.rig.
       - name: de_DE locale
         run: sudo locale-gen de_DE.UTF-8
+
+      # Puts utf8, which rig.lock names, in the cache (~/.cache/rig), over
+      # HTTPS from GitHub; tests/run.sh's own rig fetch then finds it there.
+      - name: Fetch libraries
+        run: .rig-src/bin/rig fetch
 
       - name: Tests
         env:

@@ -1,12 +1,20 @@
 # rig-json
 
-A JSON library for [Rig](https://github.com/WoozChucky/rig): it reads JSON text (RFC 8259) into a tree of values, and writes a tree back as text, compact or pretty. It is one Rig module, `json`, written in Rig over Basic, which it imports and nothing else.
+A JSON library for [Rig](https://github.com/WoozChucky/rig): it reads JSON text (RFC 8259) into a tree of values, and writes a tree back as text, compact or pretty. It is one Rig module, `json`, written in Rig over Basic and [utf8](https://github.com/WoozChucky/rig-utf8), which it imports and nothing else.
 
-It needs **Rig 0.6.0**, which brings module scopes and libraries. Until 0.6.0 is released, it needs Rig built from `main`, at commit `cd277c6c` or later.
+It needs **Rig 0.6.0**, which brings module scopes and libraries. Until 0.6.0 is released, it needs Rig built from `main`, at commit `f016943e` or later, the first whose `rig get` follows a library's own `rig.lock` to the libraries it imports.
 
 ## Using it
 
-Once Rig can fetch libraries, a program adds it with `rig get https://github.com/WoozChucky/rig-json@TAG` and imports it with `#import "json";`. Until then, copy this repository's `module.rig` and `src/` into a project's `modules/json/`.
+A program adds it with `rig get https://github.com/WoozChucky/rig-json@TAG`, which brings utf8 along as json's dependency, and imports it with `#import "json";`:
+
+```text
+$ rig get https://github.com/WoozChucky/rig-json@v0.1.0
+added json v0.1.0
+added utf8 v0.1.0 via json
+```
+
+utf8 is json's, not the program's: a program that imports it itself adds it with its own `rig get https://github.com/WoozChucky/rig-utf8@v0.1.0`.
 
 ```rig
 #import "Basic";
@@ -143,7 +151,7 @@ tests/run.sh                      # Linux; RIG=path/to/rig tests/run.sh for anot
 pwsh tests/run.ps1                # Windows; -Rig path\to\rig.exe for another rig
 ```
 
-They are built into `build/tests/`, from the repository's root.
+They are built into `build/tests/`, from the repository's root. Each script first runs `rig fetch`, which puts utf8, the line of `rig.lock` after `module json`, in Rig's cache: over HTTPS the first time, and without the network once it is there.
 
 ## Continuous integration
 

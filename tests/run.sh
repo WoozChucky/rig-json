@@ -5,11 +5,14 @@
 #   tests/run.sh             with the rig on the PATH
 #   RIG=path/to/rig tests/run.sh
 #
-# Each tests/NAME.rig is built into build/tests/NAME, from the repository's
-# root, whose rig.lock lets the tests #import "json";, and run. A test
-# prints its failures and a last line of counts, and exits with status 1
-# when a check fails or memory isn't freed (tests/support/check.rig). The
-# script exits with status 1 when any test fails to build or run.
+# It first runs rig fetch, which puts the libraries rig.lock names (utf8)
+# in the cache, going to the network only for one the cache hasn't got.
+# Each tests/NAME.rig is then built into build/tests/NAME, from the
+# repository's root, whose rig.lock lets the tests #import "json";, and
+# run. A test prints its failures and a last line of counts, and exits
+# with status 1 when a check fails or memory isn't freed
+# (tests/support/check.rig). The script exits with status 1 when any test
+# fails to build or run.
 
 RIG="${RIG:-rig}"
 # A path is taken from the current directory, before the script moves to
@@ -21,6 +24,7 @@ cd "$(dirname "$0")/.." || exit 1
 mkdir -p build/tests
 
 "$RIG" version || { echo "run.sh: can't run '$RIG'; set RIG to rig's path" >&2; exit 1; }
+"$RIG" fetch || { echo "run.sh: rig fetch couldn't put json's dependencies in the cache" >&2; exit 1; }
 
 failed=0
 total=0

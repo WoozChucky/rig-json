@@ -9,7 +9,7 @@ json_parse :: (text: string) -> Json_Value, Json_Error {
     parser: Json_Parser;
     parser.text = text;
     builder_init(*parser.scratch);
-    parser.position = byte_order_mark(text);
+    parser.position = utf8_bom_size(text);
 
     skip_space(*parser);
     value: Json_Value;
@@ -34,13 +34,6 @@ json_parse :: (text: string) -> Json_Value, Json_Error {
 }
 
 #scope_module
-
-// How many bytes of UTF-8's byte-order mark, EF BB BF, `text` starts with:
-// 3 or 0.
-byte_order_mark :: (text: string) -> int {
-    if text.count >= 3 && text[0] == 0xEF && text[1] == 0xBB && text[2] == 0xBF { return 3; }
-    return 0;
-}
 
 // The bytes the parser looks for, by name.
 TAB :: 9;
@@ -142,10 +135,10 @@ describe_found :: (b: *String_Builder, text: string, at: int) {
         return;
     }
     if c >= 128 {
-        code_point, count, ok := utf8_decode(text, at);
-        if ok {
+        code_point, size := utf8_next(text, at);
+        if size > 0 {
             append_byte(b, APOSTROPHE);
-            append_string(b, slice(text, at, count));
+            append_string(b, slice(text, at, size));
             append_byte(b, APOSTROPHE);
             return;
         }
@@ -173,7 +166,7 @@ append_hex :: (b: *String_Builder, value: int, digits: int) {
 // feed, and a column counts bytes, after the byte-order mark on line 1.
 line_and_column :: (text: string, at: int) -> int, int {
     line := 1;
-    line_start := byte_order_mark(text);
+    line_start := utf8_bom_size(text);
     end := min(at, text.count);
     for 0..end - 1 {
         if text[it] == LINE_FEED {
@@ -392,8 +385,8 @@ parse_string :: (p: *Json_Parser) -> string, bool {
             p.position += 1;
             continue;
         }
-        code_point, count, ok := utf8_decode(p.text, p.position);
-        if !ok {
+        code_point, size := utf8_next(p.text, p.position);
+        if size == 0 {
             b: String_Builder;
             builder_init(*b);
             append_string(*b, "invalid UTF-8 at ");
@@ -402,7 +395,7 @@ parse_string :: (p: *Json_Parser) -> string, bool {
             builder_free(*b);
             return empty, false;
         }
-        p.position += count;
+        p.position += size;
     }
 }
 
@@ -429,11 +422,11 @@ parse_escape :: (p: *Json_Parser, start: int) -> bool {
         case 117;                                                    // \u
             code_point, ok := read_hex4(p, at);
             if !ok { return false; }
-            if code_point >= 0xDC00 && code_point <= 0xDFFF {
+            if utf8_is_low_surrogate(code_point) {
                 fail_surrogate(p, at, "; a low surrogate must follow a high one, as in \\ud83d\\ude00");
                 return false;
             }
-            if code_point >= 0xD800 && code_point <= 0xDBFF {
+            if utf8_is_high_surrogate(code_point) {
                 if byte_at(p.text, p.position) != BACKSLASH || byte_at(p.text, p.position + 1) != 117 {
                     fail_surrogate(p, at, "; a high surrogate must be followed by a low one, as in \\ud83d\\ude00");
                     return false;
@@ -441,15 +434,13 @@ parse_escape :: (p: *Json_Parser, start: int) -> bool {
                 second := p.position;
                 low, low_ok := read_hex4(p, second);
                 if !low_ok { return false; }
-                if low < 0xDC00 || low > 0xDFFF {
+                if !utf8_is_low_surrogate(low) {
                     fail_surrogate(p, at, "; a high surrogate must be followed by a low one, as in \\ud83d\\ude00");
                     return false;
                 }
-                code_point = 0x10000 + ((code_point - 0xD800) << 10) + (low - 0xDC00);
+                code_point = utf8_join_surrogates(code_point, low);
             }
-            buffer: [UTF8_MAX_BYTES]u8;
-            count := utf8_encode(code_point, buffer);
-            for 0..count - 1 { append_byte(*p.scratch, buffer[it]); }
+            utf8_append(*p.scratch, code_point);
         case;
             b: String_Builder;
             builder_init(*b);

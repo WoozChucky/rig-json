@@ -136,9 +136,9 @@ write_string :: (b: *String_Builder, s: string) {
             continue;
         }
         if c >= 128 {
-            code_point, count, ok := utf8_decode(s, i);
-            if ok {
-                i += count;
+            code_point, size := utf8_next(s, i);
+            if size > 0 {
+                i += size;
                 continue;
             }
         }

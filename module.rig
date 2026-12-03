@@ -10,7 +10,11 @@
 // it, and given back to it by json_free (a value) or free (a string
 // json_write returns, an error's message): so a tree is made, changed and
 // freed with one allocator in the context.
+//
+// A string's UTF-8, the text's byte-order mark and the surrogate pairs of
+// the escapes are read and written with utf8, rig-utf8's module.
 #import "Basic";
+#import "utf8";
 
 #load "src/value.rig";
 #load "src/parse.rig";
