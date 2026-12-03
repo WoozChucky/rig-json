@@ -7,8 +7,9 @@
 # (rig.lock's `module json`) and rig fetch over HTTPS (for utf8), which the
 # library needs. Each build is cached by that commit, so a run after the
 # first only fetches it; the LLVM it is built with is cached too, by its
-# fetching script, as Rig's own CI caches it. To move to a release, replace the steps up to "Tests" with
-# a download of the release's archive (README.md, Continuous integration).
+# fetching script, as Rig's own CI caches it. To move to a release,
+# replace the steps up to "Tests" with a download of the release's archive
+# (README.md, Continuous integration).
 
 name: ci
 
