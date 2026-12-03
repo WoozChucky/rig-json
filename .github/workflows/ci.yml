@@ -18,7 +18,7 @@ on:
   pull_request:
 
 env:
-  RIG_COMMIT: cd277c6c56295a7f1f95ff97e7dd66e553eb7a6a
+  RIG_COMMIT: f016943e99548bb25f1b23ad52a618796d34865a
 
 jobs:
   linux:
