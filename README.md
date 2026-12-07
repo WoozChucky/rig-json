@@ -1,8 +1,8 @@
 # rig-json
 
-A JSON library for [Rig](https://github.com/WoozChucky/rig): it reads JSON text (RFC 8259) into a tree of values, and writes a tree back as text, compact or pretty. It is one Rig module, `json`, written in Rig over Basic and [utf8](https://github.com/WoozChucky/rig-utf8), which it imports and nothing else.
+A JSON library for [Rig](https://github.com/WoozChucky/rig): it reads JSON text (RFC 8259) into a tree of values, and writes a tree back as text, compact or pretty. It is one Rig module, `json`, written in Rig over Basic and [utf8](https://github.com/WoozChucky/rig-utf8), which it imports, with Testing for its own tests, and nothing else.
 
-It needs **Rig 0.6.0**, which brings module scopes and libraries. Until 0.6.0 is released, it needs Rig built from `main`, at commit `f016943e` or later, the first whose `rig get` follows a library's own `rig.lock` to the libraries it imports.
+It needs **Rig 0.6.0**, which brings module scopes, libraries, and `#test` with the Testing module, which its unit tests are written with. Until 0.6.0 is released, it needs Rig built from `main`, at commit `e22bb2ec` or later, the first with `#test`.
 
 ## Using it
 
@@ -131,7 +131,18 @@ json_set(*config, "settings", moved);
 
 ## Testing
 
-Each program in `tests/` is a Rig program that imports `json` (the repository's `rig.lock` says `module json`, so the tests find the module at the root), runs its checks with Basic's memory debugger as the context's allocator, prints each failure and a line of counts, and exits with status 1 when a check fails or memory isn't freed.
+The module has two kinds of tests.
+
+**Unit tests** are the `#test` procedures of `src/tests.rig`, part of the module, so they reach what is `#scope_module` too: the parser's and the writer's own procedures (`parse_string`, `parse_number`, `line_and_column`, `write_string`, `write_number` and the rest), each tested alone, beside the public ones. They use Testing's checks and run under its memory debugger. `rig build` checks them and leaves them out of a program; `rig test` runs them, from the repository's root, once `rig fetch` has put utf8 in the cache:
+
+```sh
+rig test .                        # all of them
+rig test . parse                  # those whose name contains "parse"
+```
+
+It builds `.build/json-test`, runs it, and prints a line a test, `json.test_word_at ... PASS (6 checks)`, a failure's place under its test, and the counts; its exit status is 1 when a test fails.
+
+**Test programs** check the module from outside, as a program that imports it sees it, and hold what is too long for a unit test. Each program in `tests/` is a Rig program that imports `json` (the repository's `rig.lock` says `module json`, so the tests find the module at the root), runs its checks with Basic's memory debugger as the context's allocator, prints each failure and a line of counts, and exits with status 1 when a check fails or memory isn't freed.
 
 - `parse.rig`: what each kind of value reads as, white space, order, duplicate names, the lookups, nesting to the limit;
 - `errors.rig`: every error message, at its line and column;
@@ -141,7 +152,7 @@ Each program in `tests/` is a Rig program that imports `json` (the repository's 
 - `locale.rig`: numbers under a C locale whose decimal point is `,`, at run time and in a `#run` (Windows' `de-DE`, Linux's `de_DE.UTF-8`, which CI generates; skipped where there is none, unless `JSON_TEST_LOCALE` is set, as CI sets it);
 - `compile_time.rig`: json in `#run`s.
 
-To build and run them all, from anywhere:
+To run the unit tests, then build and run every test program, from anywhere:
 
 ```sh
 tests/run.sh                      # Linux; RIG=path/to/rig tests/run.sh for another rig
@@ -151,11 +162,11 @@ tests/run.sh                      # Linux; RIG=path/to/rig tests/run.sh for anot
 pwsh tests/run.ps1                # Windows; -Rig path\to\rig.exe for another rig
 ```
 
-They are built into `build/tests/`, from the repository's root. Each script first runs `rig fetch`, which puts utf8, the line of `rig.lock` after `module json`, in Rig's cache: over HTTPS the first time, and without the network once it is there.
+The test programs are built into `build/tests/`, from the repository's root. Each script first runs `rig fetch`, which puts utf8, the line of `rig.lock` after `module json`, in Rig's cache: over HTTPS the first time, and without the network once it is there.
 
 ## Continuous integration
 
-`.github/workflows/ci.yml` runs the tests on Linux only, to keep the Actions minutes down; Windows is tested locally, with `tests/run.ps1`, before each push. Until Rig 0.6.0 is released, CI builds Rig from its repository at the commit `RIG_COMMIT` names (with Rig's own `scripts/get_llvm.sh` and `build.sh release`), caching LLVM and the built compiler. Once a release is out, the steps from "Check Rig out" to "Build Rig" can be replaced by a download of the release's archive, `rig-linux-x64.tar.gz`, and its unpacking, with `RIG` naming the `rig` it holds.
+`.github/workflows/ci.yml` runs the tests, `tests/run.sh`, on Linux only, to keep the Actions minutes down; Windows is tested locally, with `tests/run.ps1`, before each push. Until Rig 0.6.0 is released, CI builds Rig from its repository at the commit `RIG_COMMIT` names (with Rig's own `scripts/get_llvm.sh` and `build.sh release`), caching LLVM and the built compiler. Once a release is out, the steps from "Check Rig out" to "Build Rig" can be replaced by a download of the release's archive, `rig-linux-x64.tar.gz`, and its unpacking, with `RIG` naming the `rig` it holds.
 
 ## Licence
 

@@ -1,6 +1,6 @@
 #!/bin/sh
-# tests/run.sh: builds and runs every test program in tests/, on Linux (or
-# anywhere with a POSIX shell).
+# tests/run.sh: runs the module's unit tests, then builds and runs every
+# test program in tests/, on Linux (or anywhere with a POSIX shell).
 #
 #   tests/run.sh             with the rig on the PATH
 #   RIG=path/to/rig tests/run.sh
@@ -13,6 +13,10 @@
 # with status 1 when a check fails or memory isn't freed
 # (tests/support/check.rig). The script exits with status 1 when any test
 # fails to build or run.
+#
+# The unit tests are the module's #test procedures (src/tests.rig), which
+# `rig test .` builds into .build/json-test and runs, after the fetch; they
+# count as one more test program.
 
 RIG="${RIG:-rig}"
 # A path is taken from the current directory, before the script moves to
@@ -27,7 +31,11 @@ mkdir -p build/tests
 "$RIG" fetch || { echo "run.sh: rig fetch couldn't put json's dependencies in the cache" >&2; exit 1; }
 
 failed=0
-total=0
+total=1
+if ! "$RIG" test .; then
+    echo "unit tests: failed"
+    failed=1
+fi
 for source in tests/*.rig; do
     name=$(basename "$source" .rig)
     total=$((total + 1))

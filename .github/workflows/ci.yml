@@ -5,11 +5,12 @@
 # Until Rig 0.6.0 is released, Rig is built from its repository at the
 # commit RIG_COMMIT names: one with module scopes, a project's own module
 # (rig.lock's `module json`) and rig fetch over HTTPS (for utf8), which the
-# library needs. Each build is cached by that commit, so a run after the
-# first only fetches it; the LLVM it is built with is cached too, by its
-# fetching script, as Rig's own CI caches it. To move to a release,
-# replace the steps up to "Tests" with a download of the release's archive
-# (README.md, Continuous integration).
+# library needs, and with #test, rig test and the Testing module, which its
+# tests need. Each build is cached by that commit, so a run after the first
+# only fetches it; the LLVM it is built with is cached too, by its fetching
+# script, as Rig's own CI caches it. To move to a release, replace the
+# steps up to "Tests" with a download of the release's archive (README.md,
+# Continuous integration).
 
 name: ci
 
@@ -19,7 +20,7 @@ on:
   pull_request:
 
 env:
-  RIG_COMMIT: f016943e99548bb25f1b23ad52a618796d34865a
+  RIG_COMMIT: 9c2aa8cd578e6c8c72c12b5d55be91ca0c0bc0e9
 
 jobs:
   linux:
