@@ -1,0 +1,947 @@
+// json's unit tests: the #test procedures that `rig test .` runs from the
+// repository's root, each named json.NAME in its report, and that
+// `rig build` checks and leaves out of every program (spec 7.14). They are
+// the module's own, so they reach what is #scope_module too: the parser's
+// and the writer's procedures, one at a time. Each runs under Testing's
+// memory debugger, so one that leaves an allocation behind fails.
+//
+// The programs in tests/ check the module from outside, as a program that
+// imports it sees it, and hold what is too long for here: every error
+// message, the accept and reject suite, every prefix of a document, deep
+// trees, the C locale, and json in a #run.
+//
+// The parser's own `fail` hides Testing's here, as a scope's own name hides
+// an import's: a test that fails outright says expect(t, false, "...").
+
+#scope_module
+
+// ---------------------------------------------------------------------------
+// What the tests share.
+
+// A text of one to four bytes, in the temporary storage, for bytes that a
+// string literal, which is well-formed UTF-8, can't hold. A byte left out
+// is -1, and so are those after it.
+bytes_text :: (a: int, b: int = -1, c: int = -1, d: int = -1) -> string {
+    data := cast(*u8) talloc(4);
+    data[0] = cast(u8) a;
+    count := 1;
+    if b >= 0 {
+        data[count] = cast(u8) b;
+        count += 1;
+    }
+    if c >= 0 {
+        data[count] = cast(u8) c;
+        count += 1;
+    }
+    if d >= 0 {
+        data[count] = cast(u8) d;
+        count += 1;
+    }
+    text: string;
+    text.data = data;
+    text.count = count;
+    return text;
+}
+
+// Expects `value` to be the text `expected`.
+expect_text_value :: (t: *Test_State, value: Json_Value, expected: string, loc: Source_Code_Location = #caller_location) {
+    if value == {
+        case .text; expect_equal(t, it, expected, loc);
+        case;       expect(t, false, "the value isn't a text", loc);
+    }
+}
+
+// Expects `value` to be the number `expected`.
+expect_number_value :: (t: *Test_State, value: Json_Value, expected: float64, loc: Source_Code_Location = #caller_location) {
+    if value == {
+        case .number; expect_equal(t, it, expected, loc);
+        case;         expect(t, false, "the value isn't a number", loc);
+    }
+}
+
+// Expects json_write to write `value` as `expected`.
+expect_written :: (t: *Test_State, value: Json_Value, expected: string, pretty: bool = false, loc: Source_Code_Location = #caller_location) {
+    written := json_write(value, pretty);
+    expect_equal(t, written, expected, loc);
+    free(written.data);
+}
+
+// A parser about to read `text` from its first byte, as json_parse makes
+// one; parser_done gives back what it holds.
+parser_at :: (text: string) -> Json_Parser {
+    p: Json_Parser;
+    p.text = text;
+    builder_init(*p.scratch);
+    return p;
+}
+
+parser_done :: (p: *Json_Parser) {
+    free(p.message.data);
+    builder_free(*p.scratch);
+}
+
+// Expects the parser to have failed with `message` at byte `at`.
+expect_failed :: (t: *Test_State, p: *Json_Parser, message: string, at: int, loc: Source_Code_Location = #caller_location) {
+    expect_equal(t, p.message, message, loc);
+    expect_equal(t, p.failed_at, at, loc);
+}
+
+// Expects parse_string to read the string `text` starts with as
+// `expected`, and to stop at byte `end`, after its closing quote.
+expect_string :: (t: *Test_State, text: string, expected: string, end: int, loc: Source_Code_Location = #caller_location) {
+    p := parser_at(text);
+    got, ok := parse_string(*p);
+    expect(t, ok, "parse_string failed", loc);
+    expect_equal(t, got, expected, loc);
+    expect_equal(t, p.position, end, loc);
+    free(got.data);
+    parser_done(*p);
+}
+
+// Expects parse_string to fail on `text` with `message` at byte `at`,
+// giving the zeroed string.
+expect_string_error :: (t: *Test_State, text: string, message: string, at: int, loc: Source_Code_Location = #caller_location) {
+    p := parser_at(text);
+    got, ok := parse_string(*p);
+    expect(t, !ok, "parse_string read it", loc);
+    expect(t, got.data == null && got.count == 0, "a string that fails is the zeroed one", loc);
+    expect_failed(t, *p, message, at, loc);
+    parser_done(*p);
+}
+
+// Expects parse_number to read the number `text` starts with as
+// `expected`, and to stop at byte `end`.
+expect_number :: (t: *Test_State, text: string, expected: float64, end: int, loc: Source_Code_Location = #caller_location) {
+    p := parser_at(text);
+    out: Json_Value;
+    expect(t, parse_number(*p, *out), "parse_number failed", loc);
+    expect_number_value(t, out, expected, loc);
+    expect_equal(t, p.position, end, loc);
+    parser_done(*p);
+}
+
+// Expects parse_number to fail on `text` with `message` at byte `at`.
+expect_number_error :: (t: *Test_State, text: string, message: string, at: int, loc: Source_Code_Location = #caller_location) {
+    p := parser_at(text);
+    out: Json_Value;
+    expect(t, !parse_number(*p, *out), "parse_number read it", loc);
+    expect(t, out == .none, "a number that fails leaves none", loc);
+    expect_failed(t, *p, message, at, loc);
+    parser_done(*p);
+}
+
+// Expects parse_scalar to fail on `text` with `message` at byte `at`.
+expect_scalar_error :: (t: *Test_State, text: string, message: string, at: int, loc: Source_Code_Location = #caller_location) {
+    p := parser_at(text);
+    out: Json_Value;
+    expect(t, !parse_scalar(*p, *out), "parse_scalar read it", loc);
+    expect(t, out == .none, "a value that fails leaves none", loc);
+    expect_failed(t, *p, message, at, loc);
+    parser_done(*p);
+}
+
+// Expects byte `at` of `text` to be at `line` and `column`.
+expect_place :: (t: *Test_State, text: string, at: int, line: int, column: int, loc: Source_Code_Location = #caller_location) {
+    got_line, got_column := line_and_column(text, at);
+    expect_equal(t, got_line, line, loc);
+    expect_equal(t, got_column, column, loc);
+}
+
+// Expects json_parse to fail on `text` with `message` at `line` and
+// `column`, giving none.
+expect_parse_error :: (t: *Test_State, text: string, message: string, line: int, column: int, loc: Source_Code_Location = #caller_location) {
+    value, error := json_parse(text);
+    expect(t, value == .none, "a text that fails gives none", loc);
+    expect_equal(t, error.message, message, loc);
+    expect_equal(t, error.line, line, loc);
+    expect_equal(t, error.column, column, loc);
+    free(error.message.data);
+    json_free(*value);
+}
+
+// Expects json_parse to read `text`, and json_write to write what it read
+// as `expected`.
+expect_rewritten :: (t: *Test_State, text: string, expected: string, loc: Source_Code_Location = #caller_location) {
+    value, error := json_parse(text);
+    expect_equal(t, error.message, "", loc);
+    expect_written(t, value, expected, false, loc);
+    free(error.message.data);
+    json_free(*value);
+}
+
+// What each of the writer's and the messages' procedures appends, in the
+// temporary storage, which nothing needs to free.
+
+found_written :: (text: string, at: int) -> string {
+    b: String_Builder;
+    builder_init(*b, TEMPORARY_ALLOCATOR);
+    describe_found(*b, text, at);
+    return builder_to_string(*b, TEMPORARY_ALLOCATOR);
+}
+
+hex_written :: (value: int, digits: int) -> string {
+    b: String_Builder;
+    builder_init(*b, TEMPORARY_ALLOCATOR);
+    append_hex(*b, value, digits);
+    return builder_to_string(*b, TEMPORARY_ALLOCATOR);
+}
+
+escape_written :: (c: u8) -> string {
+    b: String_Builder;
+    builder_init(*b, TEMPORARY_ALLOCATOR);
+    append_escape(*b, c);
+    return builder_to_string(*b, TEMPORARY_ALLOCATOR);
+}
+
+line_written :: (depth: int) -> string {
+    b: String_Builder;
+    builder_init(*b, TEMPORARY_ALLOCATOR);
+    new_line(*b, depth);
+    return builder_to_string(*b, TEMPORARY_ALLOCATOR);
+}
+
+string_written :: (s: string) -> string {
+    b: String_Builder;
+    builder_init(*b, TEMPORARY_ALLOCATOR);
+    write_string(*b, s);
+    return builder_to_string(*b, TEMPORARY_ALLOCATOR);
+}
+
+number_written :: (value: float64) -> string {
+    b: String_Builder;
+    builder_init(*b, TEMPORARY_ALLOCATOR);
+    write_number(*b, value);
+    return builder_to_string(*b, TEMPORARY_ALLOCATOR);
+}
+
+// Expects begin_value to write `value` as `text`, and to say whether its
+// elements or members are still to be written.
+expect_begun :: (t: *Test_State, value: Json_Value, text: string, more: bool, loc: Source_Code_Location = #caller_location) {
+    b: String_Builder;
+    builder_init(*b, TEMPORARY_ALLOCATOR);
+    v := value;
+    got := begin_value(*b, *v);
+    expect_equal(t, builder_to_string(*b, TEMPORARY_ALLOCATOR), text, loc);
+    expect_equal(t, got, more, loc);
+}
+
+// ---------------------------------------------------------------------------
+// The values (value.rig).
+
+test_copy_string :: (t: *Test_State) #test {
+    s := "abc";
+    copy := copy_string(s);
+    expect_equal(t, copy, "abc");
+    expect(t, copy.data != s.data, "a copy has bytes of its own");
+    free(copy.data);
+
+    // The empty string is the zeroed one, with nothing to free.
+    empty := copy_string("");
+    expect(t, empty.data == null && empty.count == 0, "\"\" copies to the zeroed string");
+}
+
+test_text_array_and_object :: (t: *Test_State) #test {
+    zeroed: Json_Value;
+    expect(t, zeroed == .none, "a zeroed value is none");
+
+    text := json_text("hi");
+    expect(t, text == .text, "json_text makes a text");
+    expect_text_value(t, text, "hi");
+    json_free(*text);
+
+    empty_text := json_text("");
+    expect_text_value(t, empty_text, "");
+    json_free(*empty_text);
+
+    array := json_array();
+    expect(t, array == .array, "json_array makes an array");
+    expect_equal(t, json_count(array), 0);
+
+    object := json_object();
+    expect(t, object == .object, "json_object makes an object");
+    expect_equal(t, json_count(object), 0);
+}
+
+test_set_and_get :: (t: *Test_State) #test {
+    object := json_object();
+    first := json_set(*object, "a", .{number = 1});
+    expect(t, first != null, "json_set gives the member's value");
+    expect_number_value(t, first.*, 1);
+    json_set(*object, "b", json_text("two"));
+    expect_equal(t, json_count(object), 2);
+
+    a := json_get(object, "a");
+    expect(t, a != null, "a is there");
+    expect_number_value(t, a.*, 1);
+    b := json_get(object, "b");
+    expect(t, b != null, "b is there");
+    expect_text_value(t, b.*, "two");
+    expect(t, json_get(object, "c") == null, "a missing member is null");
+    expect(t, json_get(object, "A") == null, "names are matched as written");
+
+    json_free(*object);
+}
+
+test_set_replaces_in_place :: (t: *Test_State) #test {
+    object := json_object();
+    json_set(*object, "a", json_text("old"));
+    json_set(*object, "b", .{number = 2});
+    // The old text is freed, and a keeps the first place.
+    json_set(*object, "a", .{boolean = true});
+    expect_equal(t, json_count(object), 2);
+    if object == {
+        case .object;
+            expect_equal(t, it.members[0].name, "a");
+            expect_equal(t, it.members[1].name, "b");
+            expect(t, it.members[0].value == .boolean, "a holds the new value");
+            // The index names each member's position.
+            at_a := table_find(it.index, "a");
+            at_b := table_find(it.index, "b");
+            expect(t, at_a != null && at_b != null, "both names are in the index");
+            if at_a != null { expect_equal(t, at_a.*, 0); }
+            if at_b != null { expect_equal(t, at_b.*, 1); }
+        case;
+            expect(t, false, "the object is no object");
+    }
+    json_free(*object);
+}
+
+test_set_and_append_take_only_their_kind :: (t: *Test_State) #test {
+    none: Json_Value;
+    array := json_array();
+    object := json_object();
+    expect(t, json_set(null, "a", .{number = 1}) == null, "json_set of null");
+    expect(t, json_set(*none, "a", .{number = 1}) == null, "json_set of none");
+    expect(t, json_set(*array, "a", .{number = 1}) == null, "json_set of an array");
+    expect(t, json_append(null, .{number = 1}) == null, "json_append of null");
+    expect(t, json_append(*none, .{number = 1}) == null, "json_append of none");
+    expect(t, json_append(*object, .{number = 1}) == null, "json_append of an object");
+    expect(t, none == .none, "none is left as it was");
+    expect_equal(t, json_count(array), 0);
+    expect_equal(t, json_count(object), 0);
+}
+
+test_append_and_at :: (t: *Test_State) #test {
+    array := json_array();
+    first := json_append(*array, .{number = 10});
+    expect(t, first != null, "json_append gives the element");
+    json_append(*array, json_text("b"));
+    json_append(*array, .none);
+    expect_equal(t, json_count(array), 3);
+
+    expect_number_value(t, json_at(array, 0).*, 10);
+    expect_text_value(t, json_at(array, 1).*, "b");
+    expect(t, json_at(array, 2).* == .none, "the third is none");
+    expect(t, json_at(array, 3) == null, "past the end is null");
+    expect(t, json_at(array, -1) == null, "a negative index is null");
+
+    // Neither lookup finds anything in the other kind.
+    expect(t, json_get(array, "0") == null, "json_get of an array is null");
+    object := json_object();
+    json_set(*object, "a", .{number = 1});
+    expect(t, json_at(object, 0) == null, "json_at of an object is null");
+
+    json_free(*object);
+    json_free(*array);
+}
+
+test_count :: (t: *Test_State) #test {
+    none: Json_Value;
+    expect_equal(t, json_count(none), 0);
+    expect_equal(t, json_count(.{boolean = true}), 0);
+    expect_equal(t, json_count(.{number = 3}), 0);
+    text := json_text("three");
+    expect_equal(t, json_count(text), 0);
+    json_free(*text);
+
+    array := json_array();
+    for 1..5 { json_append(*array, .{number = 0}); }
+    expect_equal(t, json_count(array), 5);
+    json_free(*array);
+}
+
+test_release :: (t: *Test_State) #test {
+    text := json_text("abc");
+    release(*text);
+    expect(t, text == .none, "a text is released to none");
+
+    number: Json_Value;
+    number = .{number = 1};
+    release(*number);
+    expect(t, number == .none, "a number is released to none");
+
+    // An array and an object that have grown and hold nothing now.
+    array := json_array();
+    json_append(*array, .{number = 1});
+    if array == { case .array; it.count = 0; case; }
+    release(*array);
+    expect(t, array == .none, "an array is released to none");
+}
+
+test_take_last :: (t: *Test_State) #test {
+    array := json_array();
+    json_append(*array, .{number = 1});
+    json_append(*array, json_text("x"));
+    last := take_last(*array);
+    expect(t, last != null, "an array's last element");
+    if last != null {
+        expect_text_value(t, last.*, "x");
+        release(last);
+    }
+    expect_equal(t, json_count(array), 1);
+    json_free(*array);
+
+    // An object's last member's value, its name freed.
+    object := json_object();
+    json_set(*object, "k", .{number = 7});
+    value := take_last(*object);
+    expect(t, value != null, "an object's last member's value");
+    if value != null { expect_number_value(t, value.*, 7); }
+    expect_equal(t, json_count(object), 0);
+    expect(t, take_last(*object) == null, "none left");
+    json_free(*object);
+
+    none: Json_Value;
+    expect(t, take_last(*none) == null, "none holds nothing");
+}
+
+test_object_slot :: (t: *Test_State) #test {
+    object := json_object();
+    if object == {
+        case .object;
+            // A new name: the slot is a new last member's value, none.
+            slot := object_slot(*it, copy_string("k"));
+            expect(t, slot.* == .none, "a new member's value is none");
+            expect_equal(t, it.members.count, 1);
+            slot.* = json_text("old");
+
+            // A name there already: its value is freed and its place kept,
+            // and the name given is freed.
+            again := object_slot(*it, copy_string("k"));
+            expect(t, again.* == .none, "the old value is freed");
+            expect_equal(t, it.members.count, 1);
+            expect_equal(t, it.members[0].name, "k");
+        case;
+            expect(t, false, "the object is no object");
+    }
+    json_free(*object);
+}
+
+test_free :: (t: *Test_State) #test {
+    // {"a": ["x", {"b": "y"}], "c": "z"}
+    root := json_object();
+    list := json_set(*root, "a", json_array());
+    json_append(list, json_text("x"));
+    inner := json_append(list, json_object());
+    json_set(inner, "b", json_text("y"));
+    json_set(*root, "c", json_text("z"));
+
+    json_free(*root);
+    expect(t, root == .none, "a freed tree is none");
+    // Freeing again, and freeing nothing, are fine; a value that holds
+    // nothing of its own has nothing to give back.
+    json_free(*root);
+    json_free(null);
+    number: Json_Value;
+    number = .{number = 1};
+    json_free(*number);
+    expect(t, number == .none, "a number is left none too");
+}
+
+// ---------------------------------------------------------------------------
+// Reading (parse.rig).
+
+test_peek_and_byte_at :: (t: *Test_State) #test {
+    p := parser_at("ab");
+    expect_equal(t, cast(int) peek(*p), 97);
+    p.position = 1;
+    expect_equal(t, cast(int) peek(*p), 98);
+    p.position = 2;
+    expect_equal(t, cast(int) peek(*p), 0);
+    parser_done(*p);
+
+    expect_equal(t, cast(int) byte_at("ab", 0), 97);
+    expect_equal(t, cast(int) byte_at("ab", 1), 98);
+    expect_equal(t, cast(int) byte_at("ab", 2), 0);
+    expect_equal(t, cast(int) byte_at("ab", -1), 0);
+    expect_equal(t, cast(int) byte_at("", 0), 0);
+}
+
+test_skip_space :: (t: *Test_State) #test {
+    // JSON's four: a space, a tab, a carriage return and a line feed.
+    p := parser_at(" \t\r\n x ");
+    skip_space(*p);
+    expect_equal(t, p.position, 5);
+    // No further at a byte that isn't one.
+    skip_space(*p);
+    expect_equal(t, p.position, 5);
+    // To the end, and no further.
+    p.position = 6;
+    skip_space(*p);
+    expect_equal(t, p.position, 7);
+    skip_space(*p);
+    expect_equal(t, p.position, 7);
+    parser_done(*p);
+
+    // A form feed is no white space of JSON's.
+    form_feed := parser_at(bytes_text(0x0C, 0x31));
+    skip_space(*form_feed);
+    expect_equal(t, form_feed.position, 0);
+    parser_done(*form_feed);
+}
+
+test_word_at :: (t: *Test_State) #test {
+    expect_equal(t, word_at("true,", 0), "true");
+    expect_equal(t, word_at("[null]", 1), "null");
+    expect_equal(t, word_at("a_b1 c", 0), "a_b1");
+    expect_equal(t, word_at("truex", 0), "truex");
+    expect_equal(t, word_at(",x", 0), "");
+    expect_equal(t, word_at("ab", 2), "");
+}
+
+test_line_and_column :: (t: *Test_State) #test {
+    text := "ab\ncd\n\nx";
+    expect_place(t, text, 0, 1, 1);
+    expect_place(t, text, 1, 1, 2);
+    expect_place(t, text, 2, 1, 3);     // the line feed ends its own line
+    expect_place(t, text, 3, 2, 1);
+    expect_place(t, text, 4, 2, 2);
+    expect_place(t, text, 6, 3, 1);     // an empty line
+    expect_place(t, text, 7, 4, 1);
+    expect_place(t, text, 8, 4, 2);     // the end of the text
+    expect_place(t, "", 0, 1, 1);
+
+    // Line 1's columns are counted after a byte-order mark.
+    marked := tprint("{}ab\nc", bytes_text(0xEF, 0xBB, 0xBF));
+    expect_place(t, marked, 3, 1, 1);
+    expect_place(t, marked, 4, 1, 2);
+    expect_place(t, marked, 6, 2, 1);
+}
+
+test_describe_found :: (t: *Test_State) #test {
+    expect_equal(t, found_written("[1,", 3), "the end of the text");
+    expect_equal(t, found_written("", 0), "the end of the text");
+    // A word, when a letter starts one, up to 24 bytes of it.
+    expect_equal(t, found_written("NaN", 0), "'NaN'");
+    expect_equal(t, found_written("[nul]", 1), "'nul'");
+    expect_equal(t, found_written("abcdefghijklmnopqrstuvwxyz0123", 0), "'abcdefghijklmnopqrstuvwx'");
+    // A printable byte, and a well-formed character.
+    expect_equal(t, found_written("#", 0), "'#'");
+    expect_equal(t, found_written("1 2", 2), "'2'");
+    expect_equal(t, found_written("'a'", 0), "'''");
+    expect_equal(t, found_written("é", 0), "'é'");
+    expect_equal(t, found_written("😀", 0), "'😀'");
+    // Any other byte, by its number.
+    expect_equal(t, found_written(bytes_text(0x01), 0), "byte 0x01");
+    expect_equal(t, found_written(bytes_text(0x7F), 0), "byte 0x7f");
+    expect_equal(t, found_written(bytes_text(0xFF), 0), "byte 0xff");
+    expect_equal(t, found_written(bytes_text(0xC3), 0), "byte 0xc3");
+}
+
+test_append_hex :: (t: *Test_State) #test {
+    expect_equal(t, hex_written(0x1F, 2), "1f");
+    expect_equal(t, hex_written(0, 2), "00");
+    expect_equal(t, hex_written(0xABCD, 4), "abcd");
+    expect_equal(t, hex_written(5, 4), "0005");
+
+    b: String_Builder;
+    builder_init(*b, TEMPORARY_ALLOCATOR);
+    append_byte_number(*b, 10);
+    expect_equal(t, builder_to_string(*b, TEMPORARY_ALLOCATOR), "byte 0x0a");
+}
+
+test_append_escape :: (t: *Test_State) #test {
+    expect_equal(t, escape_written(8), "\\b");
+    expect_equal(t, escape_written(12), "\\f");
+    expect_equal(t, escape_written(10), "\\n");
+    expect_equal(t, escape_written(13), "\\r");
+    expect_equal(t, escape_written(9), "\\t");
+    expect_equal(t, escape_written(0), "\\u0000");
+    expect_equal(t, escape_written(1), "\\u0001");
+    expect_equal(t, escape_written(31), "\\u001f");
+}
+
+test_the_first_error_is_kept :: (t: *Test_State) #test {
+    p := parser_at("a#");
+    fail(*p, 1, "first");
+    expect_failed(t, *p, "first", 1);
+    fail(*p, 0, "second");
+    fail_found(*p, 0, "expected something");
+    expect_failed(t, *p, "first", 1);
+    parser_done(*p);
+
+    found := parser_at("a#");
+    fail_found(*found, 1, "expected something");
+    expect_failed(t, *found, "expected something, found '#'", 1);
+    parser_done(*found);
+}
+
+test_read_hex4 :: (t: *Test_State) #test {
+    p := parser_at("\\u00e9\\uABCD\\u12g4");
+    lower, lower_ok := read_hex4(*p, 0);
+    expect(t, lower_ok, "four digits");
+    expect_equal(t, lower, 0xE9);
+    expect_equal(t, p.position, 6);
+    upper, upper_ok := read_hex4(*p, 6);
+    expect(t, upper_ok, "four digits, upper case");
+    expect_equal(t, upper, 0xABCD);
+    expect_equal(t, p.position, 12);
+    bad, bad_ok := read_hex4(*p, 12);
+    expect(t, !bad_ok, "g is no hex digit");
+    expect_failed(t, *p, "'\\u' needs four hex digits, as in \\u00e9", 12);
+    parser_done(*p);
+
+    // The text ends before the fourth.
+    short := parser_at("\\u12");
+    cut, cut_ok := read_hex4(*short, 0);
+    expect(t, !cut_ok, "two digits aren't four");
+    expect_failed(t, *short, "'\\u' needs four hex digits, as in \\u00e9", 0);
+    parser_done(*short);
+}
+
+test_parse_string :: (t: *Test_State) #test {
+    expect_string(t, "\"abc\" rest", "abc", 5);
+    expect_string(t, "\"\"", "", 2);
+    expect_string(t, "\"é€😀\"", "é€😀", 11);
+    // DEL needs no escape.
+    expect_string(t, tprint("\"{}\"", bytes_text(0x7F)), bytes_text(0x7F), 3);
+}
+
+test_parse_string_escapes :: (t: *Test_State) #test {
+    expect_string(t, "\"a\\\"b\"", "a\"b", 6);
+    expect_string(t, "\"a\\\\b\"", "a\\b", 6);
+    expect_string(t, "\"a\\/b\"", "a/b", 6);
+    expect_string(t, "\"\\n\\r\\t\"", "\n\r\t", 8);
+    expect_string(t, "\"\\b\\f\"", bytes_text(0x08, 0x0C), 6);
+    expect_string(t, "\"\\u0041\\u00e9\\u20AC\"", "Aé€", 20);
+    expect_string(t, "\"\\ud83d\\ude00\"", "😀", 14);
+    expect_string(t, "\"\\u0000\"", bytes_text(0x00), 8);
+    // Text before, between and after escapes.
+    expect_string(t, "\"a\\nb\\u0041c\"", "a\nbAc", 13);
+    // One escape alone.
+    expect_string(t, "\"\\n\"", "\n", 4);
+}
+
+test_parse_string_errors :: (t: *Test_State) #test {
+    // A string the text ends in is reported at its opening quote.
+    expect_string_error(t, "\"abc", "unterminated string", 0);
+    expect_string_error(t, "\"", "unterminated string", 0);
+    expect_string_error(t, "\"ab\\", "unterminated string", 0);
+    // A control character as it is.
+    expect_string_error(t, "\"a\tb\"", "byte 0x09 can't be in a string as it is; write it as \\t", 2);
+    expect_string_error(t, "\"a\nb\"", "byte 0x0a can't be in a string as it is; write it as \\n", 2);
+    expect_string_error(t, tprint("\"{}\"", bytes_text(0x01)), "byte 0x01 can't be in a string as it is; write it as \\u0001", 1);
+    // Bytes that aren't well-formed UTF-8.
+    expect_string_error(t, tprint("\"{}\"", bytes_text(0xFF)), "invalid UTF-8 at byte 0xff", 1);
+    expect_string_error(t, tprint("\"a{}\"", bytes_text(0xC0, 0xAF)), "invalid UTF-8 at byte 0xc0", 2);
+    expect_string_error(t, tprint("\"{}\"", bytes_text(0xED, 0xA0, 0x80)), "invalid UTF-8 at byte 0xed", 1);
+}
+
+test_parse_escape_errors :: (t: *Test_State) #test {
+    expect_string_error(t, "\"\\x\"", "unknown escape sequence '\\x'", 1);
+    expect_string_error(t, "\"ab\\'\"", "unknown escape sequence '\\''", 3);
+    expect_string_error(t, tprint("{}{}{}", "\"\\", bytes_text(0x01), "\""), "unknown escape sequence '\\' then byte 0x01", 1);
+    expect_string_error(t, "\"\\u12g4\"", "'\\u' needs four hex digits, as in \\u00e9", 1);
+    expect_string_error(t, "\"\\ude00\"", "lone surrogate '\\ude00'; a low surrogate must follow a high one, as in \\ud83d\\ude00", 1);
+    expect_string_error(t, "\"\\ud83d\"", "lone surrogate '\\ud83d'; a high surrogate must be followed by a low one, as in \\ud83d\\ude00", 1);
+    expect_string_error(t, "\"\\ud83d\\u0041\"", "lone surrogate '\\ud83d'; a high surrogate must be followed by a low one, as in \\ud83d\\ude00", 1);
+    expect_string_error(t, "\"\\ud83dx\"", "lone surrogate '\\ud83d'; a high surrogate must be followed by a low one, as in \\ud83d\\ude00", 1);
+}
+
+test_parse_number :: (t: *Test_State) #test {
+    expect_number(t, "0", 0, 1);
+    expect_number(t, "42", 42, 2);
+    expect_number(t, "-17", -17, 3);
+    expect_number(t, "3.25", 3.25, 4);
+    expect_number(t, "-0.5", -0.5, 4);
+    expect_number(t, "1e3", 1000, 3);
+    expect_number(t, "1E+3", 1000, 4);
+    expect_number(t, "25e-2", 0.25, 5);
+    // It stops at the first byte that is no part of the number.
+    expect_number(t, "-12.5e1,", -125, 7);
+    expect_number(t, "10]", 10, 2);
+    expect_number(t, "0x10", 0, 1);
+    // Too small is zero.
+    expect_number(t, "1e-400", 0, 6);
+}
+
+test_parse_number_errors :: (t: *Test_State) #test {
+    expect_number_error(t, "-", "expected a digit after '-', found the end of the text", 1);
+    expect_number_error(t, "-x", "expected a digit after '-', found 'x'", 1);
+    expect_number_error(t, "012", "a number can't have a leading zero, as in 012", 0);
+    expect_number_error(t, "-01", "a number can't have a leading zero, as in 012", 1);
+    expect_number_error(t, "1.", "expected a digit after a number's '.', found the end of the text", 2);
+    expect_number_error(t, "1.e5", "expected a digit after a number's '.', found 'e5'", 2);
+    expect_number_error(t, "1e", "expected a digit in a number's exponent, found the end of the text", 2);
+    expect_number_error(t, "1e+", "expected a digit in a number's exponent, found the end of the text", 3);
+    expect_number_error(t, "1e999", "'1e999' is too large for a float64", 0);
+    // More than 24 bytes are cut to 20 in the message.
+    expect_number_error(t, "1e99999999999999999999999", "'1e999999999999999999...' is too large for a float64", 0);
+}
+
+test_read_float :: (t: *Test_State) #test {
+    value, whole := read_float("1.5");
+    expect(t, whole, "all of 1.5 is read");
+    expect_equal(t, value, 1.5);
+    negative, negative_whole := read_float("-0.25e2");
+    expect(t, negative_whole, "all of -0.25e2 is read");
+    expect_equal(t, negative, -25.0);
+    // A number longer than the stack's buffer is read from a copy on the
+    // heap, which is given back.
+    long, long_whole := read_float("1.00000000000000000000000000000000000000000000000000000000000000000000000000000001");
+    expect(t, long_whole, "all of a long number is read");
+    expect_equal(t, long, 1.0);
+}
+
+test_decimal_point :: (t: *Test_State) #test {
+    // The C locale's, which is "." unless the program set another.
+    buffer: [DECIMAL_POINT_BUFFER]u8;
+    expect_equal(t, decimal_point(buffer), ".");
+}
+
+test_parse_scalar :: (t: *Test_State) #test {
+    p := parser_at("true false null \"a\" -1");
+    out: Json_Value;
+    expect(t, parse_scalar(*p, *out), "true");
+    expect(t, out == .boolean, "true is a boolean");
+    if out == { case .boolean; expect(t, it, "true is true"); case; }
+    expect_equal(t, p.position, 4);
+
+    p.position = 5;
+    expect(t, parse_scalar(*p, *out), "false");
+    if out == { case .boolean; expect(t, !it, "false is false"); case; expect(t, false, "false is a boolean"); }
+    expect_equal(t, p.position, 10);
+
+    p.position = 11;
+    expect(t, parse_scalar(*p, *out), "null");
+    expect(t, out == .none, "null is none");
+    expect_equal(t, p.position, 15);
+
+    p.position = 16;
+    expect(t, parse_scalar(*p, *out), "a string");
+    expect_text_value(t, out, "a");
+    expect_equal(t, p.position, 19);
+    json_free(*out);
+
+    p.position = 20;
+    expect(t, parse_scalar(*p, *out), "a number");
+    expect_number_value(t, out, -1);
+    expect_equal(t, p.position, 22);
+    parser_done(*p);
+}
+
+test_parse_scalar_errors :: (t: *Test_State) #test {
+    expect_scalar_error(t, "", "expected a value, found the end of the text", 0);
+    expect_scalar_error(t, "nul", "expected a value, found 'nul'", 0);
+    expect_scalar_error(t, "truex", "expected a value, found 'truex'", 0);
+    expect_scalar_error(t, "True", "expected a value, found 'True'", 0);
+    expect_scalar_error(t, "]", "expected a value, found ']'", 0);
+    expect_scalar_error(t, "+1", "a number can't start with '+'", 0);
+    expect_scalar_error(t, ".5", "a number needs a digit before its '.', as in 0.5", 0);
+    expect_scalar_error(t, ".", "expected a value, found '.'", 0);
+}
+
+test_parse :: (t: *Test_State) #test {
+    value, error := json_parse(" {\"name\": \"rig\", \"tags\": [1, true, null], \"in\": {\"x\": -2.5}} ");
+    expect_equal(t, error.message, "");
+    expect_equal(t, error.line, 0);
+    expect_equal(t, error.column, 0);
+    expect(t, value == .object, "an object");
+    expect_equal(t, json_count(value), 3);
+
+    name := json_get(value, "name");
+    expect(t, name != null, "name is there");
+    if name != null { expect_text_value(t, name.*, "rig"); }
+
+    tags := json_get(value, "tags");
+    expect(t, tags != null, "tags is there");
+    if tags != null {
+        expect_equal(t, json_count(tags.*), 3);
+        expect_number_value(t, json_at(tags.*, 0).*, 1);
+        expect(t, json_at(tags.*, 1).* == .boolean, "tags[1] is a boolean");
+        expect(t, json_at(tags.*, 2).* == .none, "tags[2] is none");
+    }
+
+    inner := json_get(value, "in");
+    expect(t, inner != null, "in is there");
+    if inner != null {
+        x := json_get(inner.*, "x");
+        expect(t, x != null, "in.x is there");
+        if x != null { expect_number_value(t, x.*, -2.5); }
+    }
+    json_free(*value);
+}
+
+test_parse_then_write :: (t: *Test_State) #test {
+    expect_rewritten(t, "null", "null");
+    expect_rewritten(t, " \t\r\n[ 1 , \n 2 ]\r\n ", "[1,2]");
+    expect_rewritten(t, "[]", "[]");
+    expect_rewritten(t, "{}", "{}");
+    expect_rewritten(t, "[[],{}]", "[[],{}]");
+    expect_rewritten(t, "{\"z\":1,\"a\":2,\"m\":3}", "{\"z\":1,\"a\":2,\"m\":3}");
+    // A name given twice keeps the last value, in the first's place.
+    expect_rewritten(t, "{\"a\":1,\"b\":2,\"a\":3}", "{\"a\":3,\"b\":2}");
+    // A byte-order mark at the very start is skipped.
+    expect_rewritten(t, tprint("{}[1]", bytes_text(0xEF, 0xBB, 0xBF)), "[1]");
+    expect_rewritten(t, "\"\\ud83d\\ude00 \\u00e9\"", "\"😀 é\"");
+}
+
+test_parse_errors :: (t: *Test_State) #test {
+    expect_parse_error(t, "", "expected a value, found the end of the text", 1, 1);
+    expect_parse_error(t, "1 2", "expected the end of the text after the value, found '2'", 1, 3);
+    expect_parse_error(t, "[1,\n  x]", "expected a value, found 'x'", 2, 3);
+    expect_parse_error(t, "[1 2]", "expected ',' or ']' after an array's element, found '2'", 1, 4);
+    expect_parse_error(t, "{\"a\":1 \"b\"}", "expected ',' or '}' after an object's member, found '\"'", 1, 8);
+    expect_parse_error(t, "{a:1}", "expected a member's name in double quotes, found 'a'", 1, 2);
+    expect_parse_error(t, "{\"a\" 1}", "expected ':' after the member's name, found '1'", 1, 6);
+    // What was read before the error is freed.
+    expect_parse_error(t, "{\"a\":[\"x\",{\"b\":\"y\"}],\"c\":}", "expected a value, found '}'", 1, 26);
+    expect_parse_error(t, tprint("{}x", bytes_text(0xEF, 0xBB, 0xBF)), "expected a value, found 'x'", 1, 1);
+}
+
+test_parse_nests_to_the_limit :: (t: *Test_State) #test {
+    b: String_Builder;
+    builder_init(*b);
+    for 1..JSON_MAX_DEPTH { append_string(*b, "["); }
+    for 1..JSON_MAX_DEPTH { append_string(*b, "]"); }
+    at_limit := builder_to_string(*b);
+    expect_rewritten(t, at_limit, at_limit);
+    free(at_limit.data);
+
+    // One more is an error, at the array that is one too deep.
+    builder_reset(*b);
+    for 0..JSON_MAX_DEPTH { append_string(*b, "["); }
+    too_deep := builder_to_string(*b);
+    builder_free(*b);
+    expect_parse_error(t, too_deep, "arrays and objects nest more than 512 deep here", 1, JSON_MAX_DEPTH + 1);
+    free(too_deep.data);
+}
+
+// ---------------------------------------------------------------------------
+// Writing (write.rig).
+
+test_new_line :: (t: *Test_State) #test {
+    expect_equal(t, line_written(0), "\n");
+    expect_equal(t, line_written(1), "\n  ");
+    expect_equal(t, line_written(3), "\n      ");
+}
+
+test_write_string :: (t: *Test_State) #test {
+    expect_equal(t, string_written(""), "\"\"");
+    expect_equal(t, string_written("abc"), "\"abc\"");
+    expect_equal(t, string_written("a\"b\\c"), "\"a\\\"b\\\\c\"");
+    expect_equal(t, string_written("a/b"), "\"a/b\"");
+    // The control characters: a short escape, or \u00XX.
+    expect_equal(t, string_written("\n\r\t"), "\"\\n\\r\\t\"");
+    expect_equal(t, string_written(bytes_text(0x08, 0x0C, 0x01, 0x1F)), "\"\\b\\f\\u0001\\u001f\"");
+    expect_equal(t, string_written(bytes_text(0x00)), "\"\\u0000\"");
+    // DEL and well-formed UTF-8 are written as they are.
+    expect_equal(t, string_written(bytes_text(0x7F)), tprint("\"{}\"", bytes_text(0x7F)));
+    expect_equal(t, string_written("é€😀"), "\"é€😀\"");
+    // A byte that is no part of well-formed UTF-8 is U+FFFD's escape.
+    expect_equal(t, string_written(bytes_text(0xFF)), "\"\\ufffd\"");
+    expect_equal(t, string_written(tprint("a{}b", bytes_text(0xC3))), "\"a\\ufffdb\"");
+    expect_equal(t, string_written(bytes_text(0xED, 0xA0, 0x80)), "\"\\ufffd\\ufffd\\ufffd\"");
+}
+
+test_write_number :: (t: *Test_State) #test {
+    zero: float64 = 0;
+    one: float64 = 1;
+    // Integers below 2^53 are their digits, and -0 keeps its sign.
+    expect_equal(t, number_written(0), "0");
+    expect_equal(t, number_written(-zero), "-0");
+    expect_equal(t, number_written(42), "42");
+    expect_equal(t, number_written(-17), "-17");
+    expect_equal(t, number_written(9007199254740991), "9007199254740991");
+    // Any other, the shortest text that reads back as the same float64,
+    // its exponent without '+' or leading zeros.
+    expect_equal(t, number_written(1.5), "1.5");
+    expect_equal(t, number_written(-2.25), "-2.25");
+    expect_equal(t, number_written(0.1), "0.1");
+    expect_equal(t, number_written(0.1 + 0.2), "0.30000000000000004");
+    expect_equal(t, number_written(1e21), "1e21");
+    expect_equal(t, number_written(2.5e-7), "2.5e-7");
+    // What JSON has no text for.
+    expect_equal(t, number_written(zero / zero), "null");
+    expect_equal(t, number_written(one / zero), "null");
+    expect_equal(t, number_written(-one / zero), "null");
+}
+
+test_begin_value :: (t: *Test_State) #test {
+    expect_begun(t, .none, "null", false);
+    expect_begun(t, .{boolean = true}, "true", false);
+    expect_begun(t, .{boolean = false}, "false", false);
+    expect_begun(t, .{number = 7}, "7", false);
+    expect_begun(t, .{text = "hi"}, "\"hi\"", false);
+    // An empty array or object is written whole; one with something in it
+    // is begun, for what it holds to be written next.
+    expect_begun(t, json_array(), "[]", false);
+    expect_begun(t, json_object(), "{}", false);
+    array := json_array();
+    json_append(*array, .none);
+    expect_begun(t, array, "[", true);
+    json_free(*array);
+    object := json_object();
+    json_set(*object, "a", .none);
+    expect_begun(t, object, "{", true);
+    json_free(*object);
+}
+
+test_child_at :: (t: *Test_State) #test {
+    array := json_array();
+    json_append(*array, .{number = 1});
+    json_append(*array, .{number = 2});
+    b: String_Builder;
+    builder_init(*b, TEMPORARY_ALLOCATOR);
+    second := child_at(*b, *array, 1, false);
+    expect(t, second != null, "an array's element");
+    if second != null { expect_number_value(t, second.*, 2); }
+    expect_equal(t, builder_to_string(*b, TEMPORARY_ALLOCATOR), "");
+    json_free(*array);
+
+    // An object's member has its name and ':' written first.
+    object := json_object();
+    json_set(*object, "a", .{number = 1});
+    compact: String_Builder;
+    builder_init(*compact, TEMPORARY_ALLOCATOR);
+    value := child_at(*compact, *object, 0, false);
+    expect(t, value != null, "an object's member's value");
+    if value != null { expect_number_value(t, value.*, 1); }
+    expect_equal(t, builder_to_string(*compact, TEMPORARY_ALLOCATOR), "\"a\":");
+    pretty: String_Builder;
+    builder_init(*pretty, TEMPORARY_ALLOCATOR);
+    child_at(*pretty, *object, 0, true);
+    expect_equal(t, builder_to_string(*pretty, TEMPORARY_ALLOCATOR), "\"a\": ");
+    json_free(*object);
+}
+
+test_write_scalars :: (t: *Test_State) #test {
+    expect_written(t, .none, "null");
+    expect_written(t, .{boolean = true}, "true");
+    expect_written(t, .{boolean = false}, "false");
+    expect_written(t, .{number = 7}, "7");
+    expect_written(t, .{text = "hi"}, "\"hi\"");
+    expect_written(t, json_array(), "[]");
+    expect_written(t, json_object(), "{}");
+    // Pretty changes none of them.
+    expect_written(t, .none, "null", true);
+    expect_written(t, json_array(), "[]", true);
+    expect_written(t, json_object(), "{}", true);
+}
+
+test_write_a_tree :: (t: *Test_State) #test {
+    root := json_object();
+    json_set(*root, "name", json_text("rig"));
+    tags := json_set(*root, "tags", json_array());
+    json_append(tags, json_text("a"));
+    json_append(tags, .{number = 2});
+    json_set(*root, "ok", .{boolean = true});
+    json_set(*root, "none", .none);
+    json_set(*root, "empty", json_object());
+
+    expect_written(t, root, "{\"name\":\"rig\",\"tags\":[\"a\",2],\"ok\":true,\"none\":null,\"empty\":{}}");
+    // Each element and member on a line of its own, two spaces a level, a
+    // space after each ':', and no line feed at the end.
+    expect_written(t, root, "{\n  \"name\": \"rig\",\n  \"tags\": [\n    \"a\",\n    2\n  ],\n  \"ok\": true,\n  \"none\": null,\n  \"empty\": {}\n}", true);
+    json_free(*root);
+}

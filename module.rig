@@ -13,9 +13,15 @@
 //
 // A string's UTF-8, the text's byte-order mark and the surrogate pairs of
 // the escapes are read and written with utf8, rig-utf8's module.
+//
+// Testing is imported for the module's own tests, the #test procedures of
+// src/tests.rig, which `rig test .` runs and `rig build` leaves out of a
+// program.
 #import "Basic";
 #import "utf8";
+#import "Testing";
 
 #load "src/value.rig";
 #load "src/parse.rig";
 #load "src/write.rig";
+#load "src/tests.rig";
