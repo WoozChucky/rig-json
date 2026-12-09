@@ -7,5 +7,5 @@ build/
 *.obj
 *.o
 
-# Where CI checks Rig out and builds it.
-.rig-src/
+# Where CI unpacks Rig's release.
+.rig/

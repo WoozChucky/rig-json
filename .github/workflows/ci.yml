@@ -1,16 +1,7 @@
-# Builds Rig and runs json's tests with it, on Linux only, to keep the
-# Actions minutes down: Windows is tested locally, with tests/run.ps1,
-# before each push.
-#
-# Until Rig 0.6.0 is released, Rig is built from its repository at the
-# commit RIG_COMMIT names: one with module scopes, a project's own module
-# (rig.lock's `module json`) and rig fetch over HTTPS (for utf8), which the
-# library needs, and with #test, rig test and the Testing module, which its
-# tests need. Each build is cached by that commit, so a run after the first
-# only fetches it; the LLVM it is built with is cached too, by its fetching
-# script, as Rig's own CI caches it. To move to a release, replace the
-# steps up to "Tests" with a download of the release's archive (README.md,
-# Continuous integration).
+# Downloads Rig's Linux release, the one RIG_VERSION names, and runs
+# json's tests with it, on Linux only, to keep the Actions minutes down:
+# Windows is tested locally, with tests/run.ps1, before each push. The
+# archive is checked against the release's SHA256SUMS before it's unpacked.
 
 name: ci
 
@@ -20,7 +11,7 @@ on:
   pull_request:
 
 env:
-  RIG_COMMIT: 9c2aa8cd578e6c8c72c12b5d55be91ca0c0bc0e9
+  RIG_VERSION: v0.6.0
 
 jobs:
   linux:
@@ -29,36 +20,14 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - name: Check Rig out
-        uses: actions/checkout@v7
-        with:
-          repository: WoozChucky/rig
-          ref: ${{ env.RIG_COMMIT }}
-          path: .rig-src
-          persist-credentials: false
-
-      - name: Cache Rig
-        id: rig
-        uses: actions/cache@v6
-        with:
-          path: .rig-src/bin
-          key: rig-linux-${{ env.RIG_COMMIT }}-release
-
-      - name: Cache LLVM
-        if: steps.rig.outputs.cache-hit != 'true'
-        id: llvm
-        uses: actions/cache@v6
-        with:
-          path: .rig-src/deps/llvm-linux
-          key: llvm-23.1.5-linux-${{ hashFiles('.rig-src/scripts/get_llvm.sh') }}
-
-      - name: Get LLVM
-        if: steps.rig.outputs.cache-hit != 'true' && steps.llvm.outputs.cache-hit != 'true'
-        run: .rig-src/scripts/get_llvm.sh
-
-      - name: Build Rig
-        if: steps.rig.outputs.cache-hit != 'true'
-        run: .rig-src/build.sh release
+      - name: Get Rig
+        run: |
+          mkdir -p .rig
+          cd .rig
+          curl -fsSLO "https://github.com/WoozChucky/rig/releases/download/$RIG_VERSION/rig-linux-x64.tar.gz"
+          curl -fsSLO "https://github.com/WoozChucky/rig/releases/download/$RIG_VERSION/SHA256SUMS"
+          sha256sum -c --ignore-missing SHA256SUMS
+          tar xzf rig-linux-x64.tar.gz
 
       # A locale whose decimal point is ',', for tests/locale.rig.
       - name: de_DE locale
@@ -67,10 +36,10 @@ jobs:
       # Puts utf8, which rig.lock names, in the cache (~/.cache/rig), over
       # HTTPS from GitHub; tests/run.sh's own rig fetch then finds it there.
       - name: Fetch libraries
-        run: .rig-src/bin/rig fetch
+        run: .rig/rig fetch
 
       - name: Tests
         env:
-          RIG: .rig-src/bin/rig
+          RIG: .rig/rig
           JSON_TEST_LOCALE: required
         run: tests/run.sh
