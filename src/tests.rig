@@ -5,10 +5,11 @@
 // and the writer's procedures, one at a time. Each runs under Testing's
 // memory debugger, so one that leaves an allocation behind fails.
 //
-// The programs in tests/ check the module from outside, as a program that
-// imports it sees it, and hold what is too long for here: every error
-// message, the accept and reject suite, every prefix of a document, deep
-// trees, the C locale, and json in a #run.
+// The tests of tests/main.rig's program check the module from outside, as
+// a program that imports it sees it, and hold what is too long for here:
+// every error message, the accept and reject suite, every prefix of a
+// document, deep trees, the C locale, and json in a #run. `rig test
+// tests/main.rig` runs those, then these.
 //
 // The parser's own `fail` hides Testing's here, as a scope's own name hides
 // an import's: a test that fails outright says expect(t, false, "...").

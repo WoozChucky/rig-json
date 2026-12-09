@@ -2,20 +2,23 @@
 // files, written for this library rather than copied: every text in
 // `accepted` must parse, and every text in `rejected` must fail. The i_
 // cases, where RFC 8259 leaves the choice to the parser, are in
-// `chosen`, with what json does. Bytes that Rig's strings can't hold are
-// written \\xHH and made by raw.
-#load "support/check.rig";
+// `chosen_accepted` and `chosen_rejected`, with what json does. Bytes
+// that Rig's strings can't hold are written \\xHH and made by raw.
 
-main :: () {
-    run_tests("suite", tests);
+test_suite_accepted :: (t: *Test_State) #test {
+    for accepted { expect(t, parses(raw(it)), tprint("y: {} doesn't parse", it)); }
 }
 
-tests :: () {
-    for accepted { check(parses(raw(it)), tprint("y: {}", it)); }
-    for rejected { check(!parses(raw(it)), tprint("n: {}", it)); }
-    for chosen_accepted { check(parses(raw(it)), tprint("i, accepted: {}", it)); }
-    for chosen_rejected { check(!parses(raw(it)), tprint("i, rejected: {}", it)); }
+test_suite_rejected :: (t: *Test_State) #test {
+    for rejected { expect(t, !parses(raw(it)), tprint("n: {} parses", it)); }
 }
+
+test_suite_chosen :: (t: *Test_State) #test {
+    for chosen_accepted { expect(t, parses(raw(it)), tprint("i, accepted: {} doesn't parse", it)); }
+    for chosen_rejected { expect(t, !parses(raw(it)), tprint("i, rejected: {} parses", it)); }
+}
+
+#scope_file
 
 accepted :: string.[
     // Arrays.

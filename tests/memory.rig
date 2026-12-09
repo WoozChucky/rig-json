@@ -1,24 +1,8 @@
 // Memory: everything json makes comes from context.allocator, and goes
-// back with json_free, after any error too. The harness's memory debugger
-// is around every test, so a leak anywhere here fails the program.
-#load "support/check.rig";
+// back with json_free, after any error too. Testing's memory debugger is
+// around every test, so a leak anywhere here fails the test it is in.
 
-main :: () {
-    run_tests("memory", tests);
-}
-
-DOCUMENT :: "{\"name\":\"rig\",\"list\":[1,\"two\",{\"three\":[3,true,null]}],\"escaped\":\"a\\nb\\u00e9\\ud83d\\ude00\",\"empty\":{},\"none\":[],\"x\":-1.5e3}";
-
-tests :: () {
-    every_prefix_fails_cleanly();
-    every_byte_changed();
-    the_context_allocator();
-    an_arena();
-    error_messages();
-    deep_trees_by_hand();
-}
-
-deep_trees_by_hand :: () {
+test_memory_deep_trees_by_hand :: (t: *Test_State) #test {
     // Far deeper than JSON_MAX_DEPTH, which only json_parse holds to:
     // json_write and json_free walk with loops, not recursion, so neither
     // runs out of stack.
@@ -28,21 +12,21 @@ deep_trees_by_hand :: () {
     for 1..DEPTH { innermost = json_append(innermost, json_array()); }
     json_append(innermost, .{number = 1});
     written := json_write(root);
-    check(written.count == 2 * (DEPTH + 1) + 1, "100001 arrays written");
-    check(count_of(written, "[") == DEPTH + 1 && count_of(written, "]") == DEPTH + 1 && find_string(written, "[1]") == DEPTH, "written whole");
+    expect(t, written.count == 2 * (DEPTH + 1) + 1, "100001 arrays written");
+    expect(t, count_of(written, "[") == DEPTH + 1 && count_of(written, "]") == DEPTH + 1 && find_string(written, "[1]") == DEPTH, "written whole");
     free(written.data);
     json_free(*root);
-    check(root == .none, "and freed");
+    expect(t, root == .none, "and freed");
 
     root = json_object();
     innermost = *root;
     for 1..DEPTH { innermost = json_set(innermost, "a", json_object()); }
     json_set(innermost, "a", json_text("end"));
     written = json_write(root);
-    check(written.count == 6 * DEPTH + 11, "100001 objects written");
+    expect(t, written.count == 6 * DEPTH + 11, "100001 objects written");
     free(written.data);
     json_free(*root);
-    check(root == .none, "and freed");
+    expect(t, root == .none, "and freed");
 
     // Pretty text indents each level, so its size grows as the square of
     // the depth: 2000 levels.
@@ -50,25 +34,27 @@ deep_trees_by_hand :: () {
     innermost = *root;
     for 1..2000 { innermost = json_append(innermost, json_array()); }
     written = json_write(root, true);
-    check(count_of(written, "[") == 2001 && count_of(written, "]") == 2001 && count_of(written, "\n") == 4000, "2001 arrays written pretty");
+    expect(t, count_of(written, "[") == 2001 && count_of(written, "]") == 2001 && count_of(written, "\n") == 4000, "2001 arrays written pretty");
     free(written.data);
     json_free(*root);
 }
 
-every_prefix_fails_cleanly :: () {
+test_memory_every_prefix_fails_cleanly :: (t: *Test_State) #test {
     // Each prefix of the document but the whole one is an error, made
     // after a part of the tree was built, which is freed.
     for 0..DOCUMENT.count - 1 {
-        check(!parses(slice(DOCUMENT, 0, it)), tprint("prefix of {} bytes", it));
+        expect(t, !parses(slice(DOCUMENT, 0, it)), tprint("prefix of {} bytes", it));
     }
-    check(parses(DOCUMENT), "the whole document");
+    expect(t, parses(DOCUMENT), "the whole document");
 }
 
-every_byte_changed :: () {
+test_memory_every_byte_changed :: (t: *Test_State) #test {
     // The document with each byte made each of a few others, parsed: valid
-    // or not, what is made is freed.
+    // or not, what is made is freed, and what a valid one is written as
+    // parses too.
     copy := cast(*u8) alloc(DOCUMENT.count);
     replacements := u8.[0, 9, 34, 44, 48, 58, 91, 92, 93, 117, 123, 125, 200, 255];
+    valid := 0;
     for index: 0..DOCUMENT.count - 1 {
         for replacements {
             copy_memory(copy, DOCUMENT.data, DOCUMENT.count);
@@ -78,7 +64,9 @@ every_byte_changed :: () {
             text.count = DOCUMENT.count;
             value, error := json_parse(text);
             if error.message.count == 0 {
+                valid += 1;
                 written := json_write(value, true);
+                expect(t, parses(written), tprint("byte {} made {}: {} is written as text that doesn't parse", index, it, text));
                 free(written.data);
             }
             free(error.message.data);
@@ -86,10 +74,10 @@ every_byte_changed :: () {
         }
     }
     free(copy);
-    check(true, "every byte changed");
+    expect(t, valid > 0, "a changed byte leaves some documents valid");
 }
 
-the_context_allocator :: () {
+test_memory_the_context_allocator :: (t: *Test_State) #test {
     // A debugger of its own, pushed in the context, sees every allocation
     // of a parse, a write and a free, and nothing is left.
     debugger: Memory_Debugger;
@@ -102,17 +90,17 @@ the_context_allocator :: () {
     push_context inner {
         value, error := json_parse(DOCUMENT);
         written := json_write(value);
-        check_text(written, raw("{\"name\":\"rig\",\"list\":[1,\"two\",{\"three\":[3,true,null]}],\"escaped\":\"a\\nb\\xc3\\xa9\\xf0\\x9f\\x98\\x80\",\"empty\":{},\"none\":[],\"x\":-1500}"), "written");
+        expect_text(t, written, raw("{\"name\":\"rig\",\"list\":[1,\"two\",{\"three\":[3,true,null]}],\"escaped\":\"a\\nb\\xc3\\xa9\\xf0\\x9f\\x98\\x80\",\"empty\":{},\"none\":[],\"x\":-1500}"), "written");
         free(written.data);
         json_free(*value);
     }
-    check(debugger.allocations > 10, "the parse took its memory from the context's allocator");
-    check(memory_debugger_report(*debugger), "and gave it all back");
+    expect(t, debugger.allocations > 10, "the parse took its memory from the context's allocator");
+    expect(t, memory_debugger_report(*debugger), "and gave it all back");
     memory_debugger_free(*debugger);
     builder_free(*output);
 }
 
-an_arena :: () {
+test_memory_an_arena :: (t: *Test_State) #test {
     // From an arena, json_free gives back to the arena, which keeps it
     // until its free_all.
     arena: Arena;
@@ -121,21 +109,26 @@ an_arena :: () {
     with_arena.allocator = arena_allocator(*arena);
     push_context with_arena {
         value, error := json_parse(DOCUMENT);
-        check(error.message.count == 0, "parsed in an arena");
-        check(json_count(value) == 6, "6 members");
+        expect(t, error.message.count == 0, "parsed in an arena");
+        expect(t, json_count(value) == 6, "6 members");
         json_free(*value);
     }
     free_all(arena_allocator(*arena));
 }
 
-error_messages :: () {
+test_memory_error_messages :: (t: *Test_State) #test {
     // A message is the caller's, from context.allocator; an empty one is
     // the zeroed string, which free takes too.
     value, error := json_parse("[1,]");
-    check(error.message.count > 0 && error.message.data != null, "a message");
+    expect(t, error.message.count > 0 && error.message.data != null, "a message");
     free(error.message.data);
     value, error = json_parse("[1]");
-    check(error.message.count == 0 && error.message.data == null, "no message");
+    expect(t, error.message.count == 0 && error.message.data == null, "no message");
     free(error.message.data);
     json_free(*value);
 }
+
+#scope_file
+
+// The document the tests parse: every kind of value, nested, and escapes.
+DOCUMENT :: "{\"name\":\"rig\",\"list\":[1,\"two\",{\"three\":[3,true,null]}],\"escaped\":\"a\\nb\\u00e9\\ud83d\\ude00\",\"empty\":{},\"none\":[],\"x\":-1.5e3}";

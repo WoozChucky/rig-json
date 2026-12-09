@@ -1,7 +1,8 @@
 # Downloads Rig's Linux release, the one RIG_VERSION names, and runs
 # json's tests with it, on Linux only, to keep the Actions minutes down:
-# Windows is tested locally, with tests/run.ps1, before each push. The
-# archive is checked against the release's SHA256SUMS before it's unpacked.
+# Windows is tested locally, with rig test tests/main.rig, before each
+# push. The archive is checked against the release's SHA256SUMS before
+# it's unpacked.
 
 name: ci
 
@@ -34,12 +35,13 @@ jobs:
         run: sudo locale-gen de_DE.UTF-8
 
       # Puts utf8, which rig.lock names, in the cache (~/.cache/rig), over
-      # HTTPS from GitHub; tests/run.sh's own rig fetch then finds it there.
+      # HTTPS from GitHub, for rig test to find there.
       - name: Fetch libraries
         run: .rig/rig fetch
 
+      # tests/main.rig's tests, then the module's own (src/tests.rig).
+      # JSON_TEST_LOCALE makes a missing ',' locale a failure, not a skip.
       - name: Tests
         env:
-          RIG: .rig/rig
           JSON_TEST_LOCALE: required
-        run: tests/run.sh
+        run: .rig/rig test tests/main.rig

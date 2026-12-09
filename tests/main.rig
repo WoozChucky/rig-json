@@ -1,0 +1,133 @@
+// json's tests from outside: a program that imports json as any program
+// does, and so sees only its public names, whose #test procedures
+// `rig test tests/main.rig` runs. The repository's rig.lock says
+// `module json`, so the program finds the module at the root, and json is
+// the project's own module: rig test runs its #test procedures too, those
+// of src/tests.rig, after these, each named json.NAME (spec 7.14).
+//
+// Each file below holds the tests of one area, each test named after its
+// file: test_errors_strings is in errors.rig. Testing runs every test with
+// a memory debugger as the context's allocator, so a test that leaves
+// anything json allocated behind fails. The program needs no main: rig
+// test makes its own.
+#import "Basic";
+#import "Testing";
+#import "json";
+
+#load "parse.rig";
+#load "errors.rig";
+#load "write.rig";
+#load "suite.rig";
+#load "memory.rig";
+#load "locale.rig";
+#load "compile_time.rig";
+
+// ---------------------------------------------------------------------------
+// What the tests share. A failure names the input it was about, as a
+// check made in a loop or a helper has no line of its own to say it.
+
+// Expects the text `got` to be `expected`; `what` says which. The message
+// is made only for a failure, so a check that passes prints nothing into
+// the temporary storage.
+expect_text :: (t: *Test_State, got: string, expected: string, what: string, loc: Source_Code_Location = #caller_location) -> bool {
+    passed := got == expected;
+    message := what;
+    if !passed { message = tprint("{}: expected \"{}\", got \"{}\"", what, expected, got); }
+    return expect(t, passed, message, loc);
+}
+
+// Expects `text`, which must be valid, to be written back compact as
+// `expected`.
+expect_round_trip :: (t: *Test_State, text: string, expected: string, loc: Source_Code_Location = #caller_location) -> bool {
+    value, error := json_parse(text);
+    if error.message.count > 0 {
+        fail(t, tprint("{} doesn't parse: {}:{}: {}", text, error.line, error.column, error.message), loc);
+        free(error.message.data);
+        return false;
+    }
+    written := json_write(value);
+    passed := expect_text(t, written, expected, text, loc);
+    free(written.data);
+    json_free(*value);
+    return passed;
+}
+
+// Expects `text` to fail with `message` at `line` and `column`, giving no
+// value.
+expect_error :: (t: *Test_State, text: string, message: string, line: int, column: int, loc: Source_Code_Location = #caller_location) -> bool {
+    value, error := json_parse(text);
+    passed := error.message == message && error.line == line && error.column == column && value == .none;
+    what := text;
+    if !passed {
+        what = tprint("the error of {}: expected {}:{}: {}, got {}:{}: {}",
+            text, line, column, message, error.line, error.column, error.message);
+    }
+    expect(t, passed, what, loc);
+    free(error.message.data);
+    json_free(*value);
+    return passed;
+}
+
+// Whether `text` parses, freeing what it makes.
+parses :: (text: string) -> bool {
+    value, error := json_parse(text);
+    ok := error.message.count == 0;
+    free(error.message.data);
+    json_free(*value);
+    return ok;
+}
+
+// The number `text` parses to, which must be one: NaN otherwise.
+parse_number_text :: (text: string) -> float64 {
+    value, error := json_parse(text);
+    free(error.message.data);
+    zero: float64 = 0;
+    result := zero / zero;
+    if value == {
+        case .number; result = it;
+        case;
+    }
+    json_free(*value);
+    return result;
+}
+
+// Expects json_write to write the number `n` as `expected`, and the text
+// to read back as `n` exactly: two checks.
+expect_number_written :: (t: *Test_State, n: float64, expected: string, loc: Source_Code_Location = #caller_location) {
+    written := json_write(.{number = n});
+    expect_text(t, written, expected, "a number's text", loc);
+    back := parse_number_text(written);
+    reads_back := back == n || n != n;
+    what := "it reads back";
+    if !reads_back { what = tprint("{} doesn't read back as the same float64", written); }
+    expect(t, reads_back, what, loc);
+    free(written.data);
+}
+
+// `s` with each \xHH in it (written "\\xHH" in Rig, which has no \x
+// escape), H a hex digit, made the byte it names, for text holding any
+// byte: a copy in the temporary storage, which nothing needs to free.
+raw :: (s: string) -> string {
+    bytes := cast(*u8) talloc(s.count + 1);
+    count := 0;
+    i := 0;
+    while i < s.count {
+        if s[i] == 92 && i + 3 < s.count && s[i + 1] == 120 && is_hex(s[i + 2]) && is_hex(s[i + 3]) {
+            bytes[count] = cast(u8) (digit_value(s[i + 2]) * 16 + digit_value(s[i + 3]));
+            i += 4;
+        } else {
+            bytes[count] = s[i];
+            i += 1;
+        }
+        count += 1;
+    }
+    result: string;
+    result.data = bytes;
+    result.count = count;
+    return result;
+}
+
+is_hex :: (c: u8) -> bool {
+    value := digit_value(c);
+    return value >= 0 && value < 16;
+}
