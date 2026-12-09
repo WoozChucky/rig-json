@@ -2,12 +2,30 @@
 // json_free run on Rig's interpreter, strtod and snprintf from the
 // compiler's own C library. A #run's result can't hold a resizable array,
 // so each gives back what the program needs of the tree: a count, a
-// number, a text, an error's place.
-#load "support/check.rig";
+// number, a text, an error's place. The constants below are those #runs'
+// results, made while compiling; the tests check them, at run time.
 
-main :: () {
-    run_tests("compile_time", tests);
+test_compile_time_results :: (t: *Test_State) #test {
+    expect(t, MEMBERS == 3, "3 members, counted while compiling");
+    expect(t, SECOND_SIZE == 2.5, "sizes[1], read while compiling");
+    expect_text(t, REWRITTEN, raw("{\"name\":\"rig-json\",\"sizes\":[1,2.5,1e21,-0.1],\"deep\":[[[[{\"x\":\"\\xc3\\xa9\\xf0\\x9f\\x98\\x80\"}]]]]}"), "written while compiling");
+    expect_text(t, PRETTY, "[\n  1,\n  {\n    \"a\": []\n  }\n]", "pretty while compiling");
+    expect_text(t, ERROR, "2:5: expected a value, found ','", "an error while compiling");
 }
+
+test_compile_time_leaks :: (t: *Test_State) #test {
+    expect(t, LEAKS == 0, "nothing left while compiling");
+}
+
+test_compile_time_same_at_run_time :: (t: *Test_State) #test {
+    // The same, at run time, gives the same.
+    expect(t, members_in(CONFIG) == MEMBERS, "the same count at run time");
+    written := rewritten(CONFIG);
+    expect_text(t, written, REWRITTEN, "the same text at run time");
+    free(written.data);
+}
+
+#scope_file
 
 CONFIG :: "{\"name\":\"rig-json\",\"sizes\":[1,2.5,1e21,-0.1],\"deep\":[[[[{\"x\":\"\\u00e9\\ud83d\\ude00\"}]]]]}";
 
@@ -77,19 +95,4 @@ leaks_while_compiling :: (text: string) -> int {
     memory_debugger_free(*debugger);
     builder_free(*output);
     return left;
-}
-
-tests :: () {
-    check(MEMBERS == 3, "3 members, counted while compiling");
-    check(SECOND_SIZE == 2.5, "sizes[1], read while compiling");
-    check_text(REWRITTEN, raw("{\"name\":\"rig-json\",\"sizes\":[1,2.5,1e21,-0.1],\"deep\":[[[[{\"x\":\"\\xc3\\xa9\\xf0\\x9f\\x98\\x80\"}]]]]}"), "written while compiling");
-    check_text(PRETTY, "[\n  1,\n  {\n    \"a\": []\n  }\n]", "pretty while compiling");
-    check_text(ERROR, "2:5: expected a value, found ','", "an error while compiling");
-    check(LEAKS == 0, "nothing left while compiling");
-
-    // The same, at run time, gives the same.
-    check(members_in(CONFIG) == MEMBERS, "the same count at run time");
-    written := rewritten(CONFIG);
-    check_text(written, REWRITTEN, "the same text at run time");
-    free(written.data);
 }
