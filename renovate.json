@@ -1,0 +1,14 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "description": "Rig's release in CI (RIG_VERSION) and the libraries in rig.lock come from the homelab Renovate's global rules (homelab docs/renovate.md, Rig libraries): rig get rewrites a lock line's checksum and via lines.",
+  "extends": ["config:recommended", ":dependencyDashboard"],
+  "labels": ["dependencies"],
+  "prHourlyLimit": 0,
+  "packageRules": [
+    {
+      "description": "One pull request for the GitHub Actions in the workflows",
+      "matchManagers": ["github-actions"],
+      "groupName": "GitHub Actions"
+    }
+  ]
+}
