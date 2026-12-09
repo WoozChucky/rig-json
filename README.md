@@ -1,8 +1,16 @@
 # rig-json
 
-A JSON library for [Rig](https://github.com/WoozChucky/rig): it reads JSON text (RFC 8259) into a tree of values, and writes a tree back as text, compact or pretty. It is one Rig module, `json`, written in Rig over Basic and [utf8](https://github.com/WoozChucky/rig-utf8), which it imports, with Testing for its own tests, and nothing else.
+JSON for [Rig](https://github.com/WoozChucky/rig), written in Rig. It parses RFC 8259 text into a tree that a switch reads, changes in place and writes back, compact or pretty, at run time or while compiling, in a `#run`.
 
-It needs **Rig 0.6.0** or later, which brings module scopes, libraries, and `#test` with the Testing module, which its unit tests are written with.
+- **Strict, and exact with numbers.** It reads RFC 8259 to the letter, checked against accept and reject cases in the manner of JSONTestSuite. Numbers are `float64`s, written back as the shortest text that reads back as the same number: `0.1` stays `0.1`, `1e21` stays `1e21`. A program's C locale doesn't change that: a `,` decimal point never leaks into JSON.
+- **Errors a person can read.** Each is one sentence, with its line and column: `1:6: expected ',' or ']' after an array's element, found '}'`.
+- **Objects keep their order.** Members stay in the text's order, and a hash table finds them by name.
+- **No stack to run out of.** Parsing, writing and freeing walk a tree with loops, not recursion. Text may nest 512 deep, and a tree built by hand much deeper: the tests write and free one 100,000 deep.
+- **Your allocator.** Everything comes from `context.allocator`, so a tree can live in an arena or a pool.
+- **At compile time too.** A `#run` can parse JSON while the program compiles and bake what the program needs into it.
+- **Small, and tested.** One module, `json`, over Basic and [rig-utf8](https://github.com/WoozChucky/rig-utf8), with 80 tests that `rig test` runs on Windows and Linux.
+
+It needs Rig 0.6.0 or later.
 
 ## Using it
 
@@ -127,7 +135,7 @@ json_set(*config, "settings", moved);
 - **Nesting** deeper than `JSON_MAX_DEPTH` (512) arrays and objects is an error, `arrays and objects nest more than 512 deep here`. `json_parse`, `json_write` and `json_free` walk a tree with loops and a stack of their own, not by recursion, so no text, and no tree built by hand, can run a program out of stack.
 - **White space** is JSON's four bytes. A UTF-8 byte-order mark at the start of the text is skipped, and line 1's columns are counted after it.
 - **Memory:** everything is allocated with `context.allocator`, at the call that makes it: a parsed tree, a text from `json_text`, a name `json_set` copies, the text `json_write` gives and an error's message. So a tree is freed with the allocator that was in the context when it was made, and memory from an arena or a pool works too. Make, change and free a tree with one allocator in the context: `json_free` gives texts and names back to the context's allocator, and arrays and objects to the allocator each took when it first grew, so a tree whose parts come from two allocators can't be freed whole. `json_free` gives a whole tree back; `free(text.data)` gives back what `json_write` gave, and `free(error.message.data)` an error's message. A value given to `json_set` or `json_append` belongs to the tree from then on: its text must be `context.allocator`'s, as `json_text` makes it, not a literal.
-- **While compiling**, in a `#run`, everything works as at run time, numbers under a C locale whose decimal point is `,` too: json asks `snprintf` for the decimal point, so it is that of the C library whose `snprintf` and `strtod` it calls, which in a `#run` on Windows is the compiler's own, not the `ucrtbase.dll` whose `setlocale` a `#run` calls (Rig's spec, 10.8). A `#run`'s result can't hold a resizable array, so it gives back what it needs of a tree (a count, a number, a text) rather than the tree.
+- **While compiling**, in a `#run`, everything works as at run time, numbers under a C locale whose decimal point is `,` too: json asks `snprintf` for the decimal point, and a `#run`'s `setlocale` reaches the same C library as its `snprintf` and `strtod`, as in the built program (Rig's spec, 10.8). A `#run`'s result can't hold a resizable array, so it gives back what it needs of a tree (a count, a number, a text) rather than the tree.
 
 ## Testing
 
