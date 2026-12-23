@@ -12,7 +12,7 @@ on:
   pull_request:
 
 env:
-  RIG_VERSION: v0.6.0
+  RIG_VERSION: v0.6.1
 
 jobs:
   linux:
